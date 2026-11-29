@@ -21,7 +21,7 @@ pub struct AppState {
     pub discord: DiscordManager,
 }
 
-fn public_config(cfg: AppConfig) -> Result<Value, String> {
+pub(crate) fn public_config(cfg: AppConfig) -> Result<Value, String> {
     let has_token = cfg.oauth_token.as_ref().is_some_and(|token| !token.trim().is_empty());
     let mut data = serde_json::to_value(cfg).map_err(|error| error.to_string())?;
     if let Some(fields) = data.as_object_mut() {
@@ -544,12 +544,13 @@ fn handle_oauth_navigation(
         // An expired token must surface an error instead of silently
         // restoring the previously cached account.
         match sc_inner.set_oauth_token(&trimmed).await {
-            Ok(profile_data) => {
-                let fresh_likes = sc_inner.get_liked_tracks(500).await.unwrap_or_default();
-                let mut res_data = profile_data;
-                if let Some(obj) = res_data.as_object_mut() {
-                    if let Ok(val) = serde_json::to_value(&fresh_likes) {
-                        obj.insert("likes".to_string(), val);
+            Ok(mut res_data) => {
+                if res_data.get("likes").and_then(Value::as_array).is_none() {
+                    let fresh_likes = sc_inner.get_liked_tracks(500).await.unwrap_or_default();
+                    if let Some(obj) = res_data.as_object_mut() {
+                        if let Ok(val) = serde_json::to_value(&fresh_likes) {
+                            obj.insert("likes".to_string(), val);
+                        }
                     }
                 }
                 let _ = app_inner.emit("sc_auth_success", &res_data);
@@ -660,9 +661,7 @@ fn win_show(window: tauri::Window, startup_shown: State<'_, Arc<AtomicBool>>) ->
 }
 
 fn wallpaper_path() -> PathBuf {
-    std::env::current_exe()
-        .map(|exe| exe.with_file_name("custom_wallpaper.dat"))
-        .unwrap_or_else(|_| PathBuf::from("custom_wallpaper.dat"))
+    resolve_config_path().with_file_name("custom_wallpaper.dat")
 }
 
 #[tauri::command]
@@ -732,13 +731,15 @@ pub fn run() {
     #[cfg(target_os = "windows")]
     {
         let existing = std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGS").unwrap_or_default();
-        let bg_flags = "--disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --autoplay-policy=no-user-gesture-required";
-        let new_args = if existing.is_empty() {
-            bg_flags.to_string()
-        } else {
-            format!("{} {}", existing, bg_flags)
-        };
-        std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGS", new_args);
+        if !existing.contains("--disable-background-timer-throttling") {
+            let bg_flags = "--disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --autoplay-policy=no-user-gesture-required";
+            let new_args = if existing.is_empty() {
+                bg_flags.to_string()
+            } else {
+                format!("{} {}", existing, bg_flags)
+            };
+            std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGS", new_args);
+        }
     }
     let config_path = resolve_config_path();
 

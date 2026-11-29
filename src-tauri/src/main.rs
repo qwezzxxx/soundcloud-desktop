@@ -11,13 +11,15 @@ fn main() {
     {
         // Allow background audio playback and timers when window is minimized or hidden in tray
         let existing = std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGS").unwrap_or_default();
-        let bg_flags = "--disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --autoplay-policy=no-user-gesture-required";
-        let new_args = if existing.is_empty() {
-            bg_flags.to_string()
-        } else {
-            format!("{} {}", existing, bg_flags)
-        };
-        std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGS", new_args);
+        if !existing.contains("--disable-background-timer-throttling") {
+            let bg_flags = "--disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --autoplay-policy=no-user-gesture-required";
+            let new_args = if existing.is_empty() {
+                bg_flags.to_string()
+            } else {
+                format!("{} {}", existing, bg_flags)
+            };
+            std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGS", new_args);
+        }
     }
 
     std::panic::set_hook(Box::new(|info| {
@@ -34,8 +36,18 @@ fn main() {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis())
             .unwrap_or(0);
-        let msg = format!("[{}] PANIC: {} | location {:?}\n{}\n", ts, payload, info.location(), bt);
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open("panic.log") {
+        let msg = format!(
+            "[{}] PANIC: {} | location {:?}\n{}\n",
+            ts,
+            payload,
+            info.location(),
+            bt
+        );
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open("panic.log")
+        {
             let _ = f.write_all(msg.as_bytes());
             let _ = f.flush();
         }
