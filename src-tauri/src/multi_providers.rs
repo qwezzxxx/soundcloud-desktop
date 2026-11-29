@@ -498,6 +498,15 @@ impl MultiProviders {
         if clean.contains("spotify.com/") {
             return Self::parse_spotify_link(http, clean).await;
         }
+        if clean.starts_with("http://") || clean.starts_with("https://") || clean.starts_with("soundcloud.com") {
+            let mut sc_tracks = sc.search_tracks_with_offset(clean, off).await.unwrap_or_default();
+            for t in &mut sc_tracks {
+                if t.provider.is_none() {
+                    t.provider = Some("soundcloud".to_string());
+                }
+            }
+            return sc_tracks;
+        }
 
         match provider.unwrap_or("all") {
             "youtube" => Self::search_youtube_music(http, clean).await,

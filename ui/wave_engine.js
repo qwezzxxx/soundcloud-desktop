@@ -1653,13 +1653,13 @@
 
     const baseGenre = waveGenreKey(baseTrack);
     if (baseGenre) pushQ(baseGenre);
-    for (const tag of parseTrackTags(baseTrack)) {
+    for (const tag of parseTrackTags(baseTrack?.tag_list)) {
       pushQ(tag);
     }
     for (const hop of hopSeeds) {
       const hg = waveGenreKey(hop);
       if (hg) pushQ(hg);
-      for (const tag of parseTrackTags(hop).slice(0, 2)) {
+      for (const tag of parseTrackTags(hop?.tag_list).slice(0, 2)) {
         pushQ(tag);
       }
     }

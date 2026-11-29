@@ -6258,7 +6258,7 @@
 
 
 
-      <div id="tab-settings" class="tab-content"><div class="settings-shell"><header><h1>Настройки приложения</h1><span id="settings-wordmark" class="wordmark">ONYX v1.2.1</span></header><div class="layout"><nav aria-label="Разделы настроек"><button data-group="account">Аккаунт</button><button data-group="sound">Звук и караоке</button><button data-group="discord">Discord</button><button data-group="look">Оформление</button></nav><div class="content"><div id="settings-notice" role="status"></div><div id="settings-cards">
+      <div id="tab-settings" class="tab-content"><div class="settings-shell"><header><h1>Настройки приложения</h1><span id="settings-wordmark" class="wordmark">ONYX v1.2.2</span></header><div class="layout"><nav aria-label="Разделы настроек"><button data-group="account">Аккаунт</button><button data-group="sound">Звук и караоке</button><button data-group="discord">Discord</button><button data-group="look">Оформление</button></nav><div class="content"><div id="settings-notice" role="status"></div><div id="settings-cards">
         <div class="flex items-center justify-between">
           <h1 class="text-xl font-bold text-white">Настройки приложения</h1>
           <span id="settings-app-version" class="text-xs text-neutral-400 font-mono">ONYX Edition</span>
@@ -10319,6 +10319,11 @@
       document.getElementById('audio-engine'),
       document.getElementById('secondary-audio-engine'),
     ];
+    if (!isPlatformLinux) {
+      for (const media of playbackAudio) {
+        if (media) media.crossOrigin = "anonymous";
+      }
+    }
     let audioEngine = playbackAudio[0];
     function onPlaybackAudio(event, listener) {
       for (const media of playbackAudio) {
@@ -12253,7 +12258,8 @@
 
     function applyGlassmorphism(enabled, blurPx, notifyUser = false) {
       const isEnabled = Boolean(enabled);
-      const px = Math.max(0, Math.min(28, parseInt(blurPx) || 12));
+      const parsedBlur = Number.parseInt(blurPx, 10);
+      const px = Math.max(0, Math.min(28, Number.isFinite(parsedBlur) ? parsedBlur : 12));
 
       document.documentElement.style.setProperty('--glass-blur', isEnabled ? `${px}px` : '0px');
 
@@ -12795,6 +12801,13 @@
       localStorage.removeItem('sc_custom_bg_name');
       if (customBgInput) customBgInput.value = '';
       if (appConfig) appConfig.custom_bg = '';
+      if (document.body.classList.contains('has-custom-bg')) {
+        document.body.classList.remove('has-custom-bg');
+        document.documentElement.style.setProperty('--bg-dim', '0');
+        if (typeof api !== 'undefined' && api.invoke) {
+          api.invoke('clear_custom_wallpaper').catch(() => {});
+        }
+      }
       applyTheme(theme, true);
     });
 
@@ -13352,13 +13365,18 @@
 
         document.body.style.filter = 'none';
 
+        if (typeof applyCustomBackground === 'function' && document.body.classList.contains('has-custom-bg')) {
+          applyCustomBackground('');
+        }
+        applyGlassmorphism(true, 12, false);
 
 
 
 
 
 
-        applyUiOpacity(0.75);
+
+        applyUiOpacity(0.75, true);
 
 
 
@@ -14822,10 +14840,7 @@
       if (!getInvoke()) return;
 
       try {
-        const syncMessage = await api.toggleLike(change, newLikedState);
-        if (syncMessage && pendingLikeWrites.get(strId) === change) {
-          showLikeSyncStatus('Только локально', syncMessage);
-        }
+        await api.toggleLike(change, newLikedState);
       } catch (err) {
         if (pendingLikeWrites.get(strId) === change) {
           pendingLikeWrites.delete(strId);
@@ -14977,7 +14992,7 @@
 
 
 
-        appConfig.ui_blur = 12;
+        appConfig.glass_blur = 12;
 
 
 
@@ -14985,7 +15000,7 @@
 
 
 
-        appConfig.glass_enabled = true;
+        appConfig.blur_enabled = true;
 
 
 
@@ -21924,26 +21939,11 @@
             const desc = mixItem.description;
             const isStationActive = Boolean(currentStationUrn && currentStationUrn === String(baseTrack.id));
             const isStationPlaying = isStationActive && isPlaying;
-            const waveBadge = isStationPlaying
-              ? `<div class="absolute top-2.5 left-2.5 px-2.5 py-1 rounded-md bg-rose-500/95 backdrop-blur-md text-white text-[10px] font-semibold flex items-center gap-1.5 shadow-lg z-10 overflow-hidden h-5.5">
-                   <span class="flex gap-[2px] items-end h-3 overflow-hidden">
-                     <span class="w-[2px] h-3 bg-white rounded-full animate-pulse"></span>
-                     <span class="w-[2px] h-2 bg-white rounded-full animate-pulse" style="animation-delay: 150ms;"></span>
-                     <span class="w-[2px] h-3.5 bg-white rounded-full animate-pulse" style="animation-delay: 300ms;"></span>
-                   </span>
-                   <span class="tracking-wide">В эфире</span>
-                 </div>`
-              : '';
-            const playBadge = isStationPlaying
-              ? `<div class="station-play-badge card-play-btn w-10 h-10 rounded-full flex items-center justify-center opacity-100 scale-100 shadow-xl transition-all cursor-pointer" style="background-color: var(--accent); color: var(--accent-contrast, #fff);">
-                   <svg class="w-5 h-5 fill-current" viewBox="0 0 24 24"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>
-                 </div>`
-              : `<div class="station-play-badge card-play-btn w-10 h-10 rounded-full flex items-center justify-center opacity-0 group-hover:opacity-100 group-hover:scale-100 scale-90 shadow-xl transition-all cursor-pointer" style="background-color: var(--accent); color: var(--accent-contrast, #fff);">
-                   <svg class="w-5 h-5 ml-0.5 fill-current" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
-                 </div>`;
+            const playBadge = `<div class="w-10 h-10 rounded-full border border-white/30 flex items-center justify-center text-white transition-all ${isStationPlaying ? 'opacity-100' : 'opacity-0 scale-90 group-hover:opacity-100 group-hover:scale-100'}">
+              <svg class="w-6 h-6 fill-current" style="filter: drop-shadow(0 1px 3px #000)" viewBox="0 0 24 24" aria-hidden="true"><path d="${isStationPlaying ? 'M6 19h4V5H6v14zm8-14v14h4V5h-4z' : 'M8 5v14l11-7z'}"/></svg>
+            </div>`;
             card.innerHTML = `
               <div class="relative aspect-square w-full rounded-xl overflow-hidden mb-2.5 bg-neutral-900">
-                ${waveBadge}
                 <img src="${escapeMarkup(artwork)}" onerror="this.onerror=null; this.src=DEFAULT_COVER;" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300">
                 <div class="absolute inset-0 bg-transparent group-hover:bg-black/20 transition-colors flex items-center justify-center">
                   ${playBadge}
@@ -22001,13 +22001,9 @@
             card.className = "card-glass p-3 rounded-2xl cursor-pointer group flex flex-col justify-between hover:bg-white/[0.08] transition-all";
             const isCurrent = currentQueue[currentTrackIndex] && String(currentQueue[currentTrackIndex].id) === String(t.id);
             const isThisPlaying = isCurrent && isPlaying;
-            const playBadge = isThisPlaying
-              ? `<div class="station-play-badge card-play-btn w-10 h-10 rounded-full flex items-center justify-center opacity-100 scale-100 shadow-xl transition-all cursor-pointer" style="background-color: var(--accent); color: var(--accent-contrast, #fff);">
-                   <svg class="w-5 h-5 fill-current" viewBox="0 0 24 24"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>
-                 </div>`
-              : `<div class="station-play-badge card-play-btn w-10 h-10 rounded-full flex items-center justify-center opacity-0 group-hover:opacity-100 group-hover:scale-100 scale-90 shadow-xl transition-all cursor-pointer" style="background-color: var(--accent); color: var(--accent-contrast, #fff);">
-                   <svg class="w-5 h-5 ml-0.5 fill-current" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
-                 </div>`;
+            const playBadge = `<div class="w-10 h-10 rounded-full border border-white/30 flex items-center justify-center text-white transition-all ${isThisPlaying ? 'opacity-100' : 'opacity-0 scale-90 group-hover:opacity-100 group-hover:scale-100'}">
+              <svg class="w-6 h-6 fill-current" style="filter: drop-shadow(0 1px 3px #000)" viewBox="0 0 24 24" aria-hidden="true"><path d="${isThisPlaying ? 'M6 19h4V5H6v14zm8-14v14h4V5h-4z' : 'M8 5v14l11-7z'}"/></svg>
+            </div>`;
             card.innerHTML = `
               <div class="relative aspect-square w-full rounded-xl overflow-hidden mb-2.5 bg-neutral-900">
                 <img src="${escapeMarkup(t.cover || DEFAULT_COVER)}" onerror="this.onerror=null; this.src=DEFAULT_COVER;" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300">
@@ -25500,8 +25496,26 @@
 
           try {
             if (val) {
-              await api.setOauthToken(val);
-              appConfig = await api.getConfig();
+              const data = await api.setOauthToken(val);
+              if (data) {
+                if (data.profile) currentUser = data.profile;
+                if (data.config) appConfig = data.config;
+                if (Array.isArray(data.likes)) {
+                  allTracks = mergePendingLikes(data.likes);
+                  allTracks.forEach(t => { if (t) t.liked = true; });
+                  syncQueueFromLikes();
+                }
+                try {
+                  if (currentUser) localStorage.setItem('sc_local_user_profile', JSON.stringify(currentUser));
+                  localStorage.removeItem('sc_session_token');
+                } catch (_) {}
+                saveLocalDatabase();
+                applyUserProfile(currentUser, allTracks.length);
+                renderLikedTable();
+                if (typeof lastMixedData !== 'undefined' && lastMixedData) renderHomeFeed(allTracks, lastMixedData);
+              } else {
+                appConfig = await api.getConfig();
+              }
               settingsTokenInput.value = '';
               notify('Аккаунт SoundCloud подключён');
             } else {
@@ -25621,14 +25635,14 @@
 
     // Auto-sync on window focus (e.g. returning from browser/phone where you liked a track)
     window.addEventListener('focus', () => {
-      if (Date.now() - lastSyncTimestamp > 5000) {
+      if ((currentUser || appConfig?.hasToken) && Date.now() - lastSyncTimestamp > 5000) {
         fastSyncLikes(false);
       }
     });
 
     // Auto-sync periodically every 15 seconds while app is active
     setInterval(() => {
-      if (document.visibilityState === 'visible') {
+      if (document.visibilityState === 'visible' && (currentUser || appConfig?.hasToken)) {
         fastSyncLikes(false);
       }
     }, 15000);
@@ -25790,55 +25804,20 @@
 
 
     if (appConfig.ui_opacity !== undefined) {
-
-
-
-
-
-
-
       applyUiOpacity(appConfig.ui_opacity);
-
-
-
-
-
-
-
     } else {
-
-
-
-
-
-
-
       const savedOpacity = localStorage.getItem('sc_desktop_ui_opacity');
-
-
-
-
-
-
-
       if (savedOpacity) applyUiOpacity(parseFloat(savedOpacity));
       else applyUiOpacity(0.75);
-
-      const savedBlurEnabled = (appConfig && appConfig.blur_enabled !== undefined)
-        ? appConfig.blur_enabled
-        : (localStorage.getItem('sc_desktop_blur_enabled') !== 'false');
-      const savedGlassBlur = (appConfig && appConfig.glass_blur !== undefined)
-        ? appConfig.glass_blur
-        : parseInt(localStorage.getItem('sc_desktop_glass_blur') || '12');
-      applyGlassmorphism(savedBlurEnabled, savedGlassBlur, false);
-
-
-
-
-
-
-
     }
+
+    const savedBlurEnabled = (appConfig && appConfig.blur_enabled !== undefined)
+      ? appConfig.blur_enabled
+      : (localStorage.getItem('sc_desktop_blur_enabled') !== 'false');
+    const savedGlassBlur = (appConfig && appConfig.glass_blur !== undefined)
+      ? appConfig.glass_blur
+      : parseInt(localStorage.getItem('sc_desktop_glass_blur') || '12');
+    applyGlassmorphism(savedBlurEnabled, savedGlassBlur, false);
 
 
 
@@ -30414,6 +30393,7 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
           }
           const isBuffering = !audioEngine.paused && audioEngine.readyState < HTMLMediaElement.HAVE_FUTURE_DATA;
           return api.updateDiscord({
+            permalinkUrl: track.permalink_url || null,
             title: String(track.title || ''),
             artist: String(track.artist || ''),
             cover: String(track.cover || track.artwork_url || ''),
@@ -34519,13 +34499,23 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
         const card = document.createElement('div');
         card.className = 'card-dark p-3.5 cursor-pointer group rounded-2xl transition-all relative select-none outline-none';
 
-        card.onclick = () => {
-          if (album.permalink_url) {
-            api.searchTracks(album.permalink_url).then(tracks => {
-              if (tracks && tracks.length > 0) {
-                playTrack(0, tracks);
-              }
-            }).catch(console.error);
+        card.onclick = async () => {
+          try {
+            let tracks = [];
+            const numericId = Number(album.id);
+            if (Number.isFinite(numericId) && numericId > 0) {
+              tracks = await api.getPlaylistTracks(numericId).catch(() => []);
+            }
+            if ((!tracks || tracks.length === 0) && album.permalink_url) {
+              tracks = await api.searchTracks(album.permalink_url, 'soundcloud').catch(() => []);
+            }
+            if (tracks && tracks.length > 0) {
+              playTrack(0, tracks);
+            } else {
+              notify('В релизе нет доступных треков');
+            }
+          } catch (err) {
+            console.error(err);
           }
         };
 

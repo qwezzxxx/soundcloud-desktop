@@ -242,7 +242,7 @@ async fn write_empty(stream: &mut TcpStream, status: &str) {
 }
 
 async fn serve_stream(stream: &mut TcpStream, method: &str, path: &str, headers: &str) {
-    let key = &path["/stream?key=".len()..];
+    let key = path["/stream?key=".len()..].split('&').next().unwrap_or("");
     let Some(url) = stream_url_for_ticket(key) else {
         write_empty(stream, "404 Not Found").await;
         return;
@@ -295,12 +295,14 @@ async fn serve_stream(stream: &mut TcpStream, method: &str, path: &str, headers:
         }
     };
     let media_type = response.headers().get(reqwest::header::CONTENT_TYPE).and_then(|value| value.to_str().ok())
-        .and_then(|value| value.split(';').next()).filter(|value| value.starts_with("audio/") || *value == "application/octet-stream");
+        .and_then(|value| value.split(';').next())
+        .map(|value| value.trim().to_ascii_lowercase())
+        .filter(|value| value.starts_with("audio/") || value == "application/octet-stream");
     if media_type.is_none() && response.status().is_success() {
         write_empty(stream, "502 Bad Gateway").await;
         return;
     }
-    let media_type = media_type.unwrap_or("application/octet-stream");
+    let media_type = media_type.unwrap_or_else(|| "application/octet-stream".to_string());
     let mut head = format!("HTTP/1.1 {status}\r\n{cors}Content-Type: {media_type}\r\nX-Content-Type-Options: nosniff\r\nAccept-Ranges: bytes\r\nConnection: close\r\n");
     for name in [reqwest::header::CONTENT_LENGTH, reqwest::header::CONTENT_RANGE] {
         if let Some(value) = response.headers().get(&name).and_then(|value| value.to_str().ok()) {
@@ -465,19 +467,8 @@ const LOGIN_STEPS: &str = r#"<main class="connect">
 </main>"#;
 
 fn urldecode(input: &str) -> String {
-    let mut result = String::new();
-    let mut chars = input.chars();
-    while let Some(ch) = chars.next() {
-        if ch == '%' {
-            let hex: String = chars.by_ref().take(2).collect();
-            if let Ok(byte) = u8::from_str_radix(&hex, 16) {
-                result.push(byte as char);
-            }
-        } else if ch == '+' {
-            result.push(' ');
-        } else {
-            result.push(ch);
-        }
-    }
-    result
+    let with_spaces = input.replace('+', " ");
+    urlencoding::decode(&with_spaces)
+        .map(|cow| cow.into_owned())
+        .unwrap_or(with_spaces)
 }

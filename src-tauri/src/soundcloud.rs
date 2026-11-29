@@ -139,10 +139,13 @@ pub struct AppConfig {
 
 
     #[serde(default)]
-
-
-
     pub blur_enabled: Option<bool>,
+    #[serde(default)]
+    pub glass_blur: Option<u32>,
+    #[serde(default)]
+    pub progress_style: Option<String>,
+    #[serde(default)]
+    pub users: Option<Value>,
 
 
 
@@ -291,6 +294,9 @@ impl Default for AppConfig {
 
 
             blur_enabled: Some(true),
+            glass_blur: Some(12),
+            progress_style: Some("glow".to_string()),
+            users: None,
 
 
 
@@ -4088,21 +4094,9 @@ pub async fn login_account(&self, identifier: String, token: Option<String>) -> 
 
 
         Ok(serde_json::json!({
-
-
-
             "profile": u_val,
-
-
-
             "likes": likes,
-
-
-
-            "config": updated_cfg
-
-
-
+            "config": crate::public_config(updated_cfg)?
         }))
 
 
@@ -4124,15 +4118,15 @@ pub async fn login_account(&self, identifier: String, token: Option<String>) -> 
         // Validate against SoundCloud first: a rejected token must never be persisted,
         // otherwise the UI keeps reporting a stale "signed in" state.
         match self.login_account(String::new(), Some(clean.to_string())).await {
-            Ok(data) => {
-                let mut cfg = self.load_config();
-                cfg.oauth_token = Some(clean.to_string());
-                let _ = self.save_raw_config(&cfg);
-                Ok(data)
-            }
+            Ok(data) => Ok(data),
             Err(e) => {
                 let mut cfg = self.load_config();
-                if cfg.oauth_token.as_deref() == Some(clean) {
+                let clean_raw = clean
+                    .strip_prefix("OAuth ")
+                    .or_else(|| clean.strip_prefix("Bearer "))
+                    .unwrap_or(clean)
+                    .trim();
+                if cfg.oauth_token.as_deref() == Some(clean) || cfg.oauth_token.as_deref() == Some(clean_raw) {
                     cfg.oauth_token = None;
                     let _ = self.save_raw_config(&cfg);
                 }
@@ -4369,45 +4363,32 @@ pub async fn login_account(&self, identifier: String, token: Option<String>) -> 
 
 
                 } else if kind == "playlist" {
-
-
-
                     if let Some(items) = resolved.get("tracks").and_then(|v| v.as_array()) {
-
-
-
-                        let tracks: Vec<FormattedTrack> = items.iter()
-
-
-
-                            .filter(|t| t.get("id").is_some() && t.get("title").is_some())
-
-
-
-                            .map(|t| Self::format_track(t, false))
-
-
-
-                            .collect();
-
-
-
-                        if !tracks.is_empty() {
-
-
-
-                            return Ok(tracks);
-
-
-
+                        let mut missing_ids = Vec::new();
+                        let mut by_id = HashMap::new();
+                        for t in items {
+                            if let Some(id) = t.get("id") {
+                                if t.get("title").and_then(Value::as_str).is_some() {
+                                    by_id.insert(id.to_string(), Self::format_track(t, false));
+                                } else {
+                                    missing_ids.push(id.clone());
+                                }
+                            }
                         }
-
-
-
+                        for batch in missing_ids.chunks(40) {
+                            if let Ok(resolved_batch) = self.resolve_tracks(batch.to_vec()).await {
+                                for t in resolved_batch {
+                                    by_id.insert(t.id.to_string(), t);
+                                }
+                            }
+                        }
+                        let tracks: Vec<FormattedTrack> = items.iter()
+                            .filter_map(|t| by_id.get(&t.get("id")?.to_string()).cloned())
+                            .collect();
+                        if !tracks.is_empty() {
+                            return Ok(tracks);
+                        }
                     }
-
-
-
                 }
 
 
@@ -4955,7 +4936,7 @@ pub async fn login_account(&self, identifier: String, token: Option<String>) -> 
                 }
             }
         }
-        for batch in missing_ids.chunks(50) {
+        for batch in missing_ids.chunks(40) {
             for track in self.resolve_tracks(batch.to_vec()).await? {
                 by_id.insert(track.id.to_string(), track);
             }

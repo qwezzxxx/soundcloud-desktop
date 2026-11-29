@@ -21,6 +21,7 @@ pub struct DiscordPlayback {
     title: String,
     artist: String,
     cover: String,
+    permalink_url: Option<String>,
     is_playing: bool,
     is_buffering: bool,
     position: f64,
@@ -139,6 +140,20 @@ impl DiscordManager {
             ..
         } = playback;
         let paused = !is_playing && !playback.is_buffering;
+        let track_url = playback.permalink_url.as_deref()
+            .and_then(|raw| reqwest::Url::parse(raw).ok())
+            .filter(|url| {
+                url.scheme() == "https"
+                    && matches!(url.host_str(), Some("soundcloud.com" | "www.soundcloud.com"))
+                    && url.username().is_empty() && url.password().is_none() && url.port().is_none()
+                    && url.path().trim_matches('/').split('/').count() == 2
+            })
+            .map(|mut url| {
+                url.set_query(None);
+                url.set_fragment(None);
+                url
+            })
+            .filter(|url| state.show_track && url.as_str().len() <= 256);
         let mut activity = serde_json::json!({
             "name": if state.show_status { "ONYX SOUND" } else if !state.show_track || title.trim().is_empty() { "Music" } else { title.trim() },
             "type": 2,
@@ -147,6 +162,9 @@ impl DiscordManager {
 
         if state.show_track && !title.trim().is_empty() {
             activity["details"] = serde_json::json!(title);
+            if let Some(url) = &track_url {
+                activity["details_url"] = serde_json::json!(url.as_str());
+            }
         }
         let mut status = Vec::new();
         if paused {
@@ -166,6 +184,9 @@ impl DiscordManager {
         let mut assets = serde_json::Map::new();
         if state.show_cover && !cover.is_empty() {
             assets.insert("large_image".to_string(), serde_json::json!(cover));
+            if let Some(url) = &track_url {
+                assets.insert("large_url".into(), serde_json::json!(url.as_str()));
+            }
             assets.insert(
                 "large_text".to_string(),
                 serde_json::json!(if state.show_status { "ONYX SOUND" } else if state.show_track { title } else { "Music" }),
@@ -230,6 +251,7 @@ mod tests {
             title: "Track".to_string(),
             artist: "Artist".to_string(),
             cover: String::new(),
+            permalink_url: None,
             is_playing: false,
             is_buffering: false,
             position: 3.75,
@@ -270,6 +292,7 @@ mod tests {
                     let playback = DiscordPlayback {
                         title: "Track".into(), artist: "Artist".into(),
                         cover: "https://example.com/cover.jpg".into(),
+                        permalink_url: Some("https://soundcloud.com/artist/track?si=test".into()),
                         is_playing, is_buffering: false,
                         position: 10.0, duration: 120.0, rate: 1.0,
                     };
@@ -277,6 +300,9 @@ mod tests {
                     assert_eq!(activity["name"], if show_status { "ONYX SOUND" } else if show_track { "Track" } else { "Music" });
                     assert_eq!(activity["status_display_type"], 0);
                     assert_eq!(activity.get("details").is_some(), show_track);
+                    let link = show_track.then_some("https://soundcloud.com/artist/track");
+                    assert_eq!(activity["details_url"].as_str(), link);
+                    assert_eq!(activity["assets"]["large_url"].as_str(), link);
                     assert!(activity["state"].as_str().unwrap().contains("by Artist"));
                     assert_eq!(activity.get("timestamps").is_some(), is_playing);
                     if !is_playing {
