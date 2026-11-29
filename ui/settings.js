@@ -31,12 +31,18 @@ try{
  if(/^#[0-9a-f]{6}$/i.test(previous))seed=previous;
 }catch{}
 picker.value=seed;
+function normalizeHex(hex){
+ const raw=String(hex||'').trim().replace(/^#/,'');
+ if(/^[0-9a-f]{3}$/i.test(raw))return '#'+raw.split('').map(c=>c+c).join('').toLowerCase();
+ if(/^[0-9a-f]{6}$/i.test(raw))return '#'+raw.toLowerCase();
+ return '#ffffff';
+}
 function mixThemeColor(hex,neutral,weight){
- const channels=hex.slice(1).match(/../g);
+ const channels=normalizeHex(hex).slice(1).match(/../g);
  return '#'+channels.map(channel=>Math.round(parseInt(channel,16)*weight+neutral*(1-weight)).toString(16).padStart(2,'0')).join('');
 }
 function luminance(hex){
- const [r,g,b]=hex.slice(1).match(/../g).map(pair=>{
+ const [r,g,b]=normalizeHex(hex).slice(1).match(/../g).map(pair=>{
   const v=parseInt(pair,16)/255;
   return v<=.04045?v/12.92:((v+.055)/1.055)**2.4;
  });
@@ -63,7 +69,7 @@ function updateCustomSample(){
 }
 updateCustomSample();
 picker.oninput=()=>{
- updateCustomSample();window.applyTheme('custom',false,document.documentElement.style.getPropertyValue('--accent'));
+ updateCustomSample();window.applyTheme('custom',false,document.documentElement.style.getPropertyValue('--accent').trim());
  try{localStorage.setItem(themeKey,JSON.stringify({seed:picker.value}));}
  catch{$('settings-notice').textContent='Сохранение недоступно в этом браузере';}
 };
@@ -132,14 +138,15 @@ function contrast(a,b){
  return (Math.max(x,y)+.05)/(Math.min(x,y)+.05);
 }
 function updateCustomAccent(accent){
+ const normalized=normalizeHex(accent);
  const [base,panel]=palettes.custom;
  const ink=contrast('#000000',base)>=contrast('#ffffff',base)?0:255;
- let mark=accent;
+ let mark=normalized;
  for(let step=1;step<=20 && Math.min(contrast(mark,panel),contrast(mark,base))<4.5;step++){
-  mark=mixThemeColor(accent,ink,1-step/20);
+  mark=mixThemeColor(normalized,ink,1-step/20);
  }
  document.documentElement.style.setProperty('--custom-mark',mark);
- return contrast('#000000',accent)>=contrast('#ffffff',accent)?'#000000':'#ffffff';
+ return contrast('#000000',normalized)>=contrast('#ffffff',normalized)?'#000000':'#ffffff';
 }
 function applyTheme(theme){
  const [base,panel]=palettes[theme];

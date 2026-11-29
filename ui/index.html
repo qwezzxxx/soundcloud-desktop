@@ -5285,7 +5285,7 @@
 
 
 
-              <svg id="refresh-mixes-icon" class="w-3.5 h-3.5 text-rose-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+              <svg id="refresh-mixes-icon" class="w-3.5 h-3.5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
 
 
 
@@ -5374,7 +5374,7 @@
 
 
 
-            <button id="home-view-all-likes" class="text-xs text-rose-400 hover:underline cursor-pointer">Смотреть все</button>
+            <button id="home-view-all-likes" class="text-xs text-white hover:underline cursor-pointer">Смотреть все</button>
 
 
 
@@ -5450,7 +5450,7 @@
               <p class="text-[11px] text-neutral-400 mt-0.5">Лайкнутые плейлисты из вашего аккаунта SoundCloud</p>
             </div>
             <button id="home-playlists-sync-btn" title="Синхронизировать плейлисты" class="w-8 h-8 rounded-xl card-glass flex items-center justify-center text-neutral-400 hover:text-white transition-all cursor-pointer shadow-sm active:scale-95">
-              <svg id="home-playlists-sync-icon" class="w-4 h-4 text-rose-400 transition-transform" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+              <svg id="home-playlists-sync-icon" class="w-4 h-4 text-white transition-transform" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
             </button>
           </div>
 
@@ -12802,10 +12802,15 @@
       if (customBgInput) customBgInput.value = '';
       if (appConfig) appConfig.custom_bg = '';
       if (document.body.classList.contains('has-custom-bg')) {
-        document.body.classList.remove('has-custom-bg');
-        document.documentElement.style.setProperty('--bg-dim', '0');
-        if (typeof api !== 'undefined' && api.invoke) {
-          api.invoke('clear_custom_wallpaper').catch(() => {});
+        if (typeof applyCustomBackground === 'function') {
+          currentThemeKey = theme;
+          applyCustomBackground('');
+        } else {
+          document.body.classList.remove('has-custom-bg');
+          document.documentElement.style.setProperty('--bg-dim', '0');
+          if (typeof api !== 'undefined' && api.invoke) {
+            api.invoke('clear_custom_wallpaper').catch(() => {});
+          }
         }
       }
       applyTheme(theme, true);
@@ -14747,7 +14752,7 @@
 
 
 
-      if (lastMixedData) renderHomeFeed(allTracks, lastMixedData);
+      if (lastMixedData || allTracks.length > 0) renderHomeFeed(allTracks, lastMixedData);
       if (typeof renderWaveTrackList === 'function' && isWaveActive) renderWaveTrackList();
 
 
@@ -16389,7 +16394,7 @@
 
 
 
-      if (lastMixedData) renderHomeFeed(allTracks, lastMixedData);
+      if (lastMixedData || allTracks.length > 0) renderHomeFeed(allTracks, lastMixedData);
       if (typeof renderWaveTrackList === 'function' && isWaveActive) renderWaveTrackList();
 
 
@@ -16482,7 +16487,7 @@
 
 
 
-      if (lastMixedData) renderHomeFeed(allTracks, lastMixedData);
+      if (lastMixedData || allTracks.length > 0) renderHomeFeed(allTracks, lastMixedData);
       if (typeof renderWaveTrackList === 'function' && isWaveActive) renderWaveTrackList();
 
 
@@ -22040,7 +22045,15 @@
       if (userId !== homePlaylistsUserId) {
         homePlaylistsUserId = userId;
         userSoundCloudPlaylists = [];
-        syncHomePlaylists();
+        if (userId) {
+          syncHomePlaylists();
+        } else {
+          const status = document.getElementById('home-playlists-status');
+          if (status) {
+            status.textContent = '';
+            status.classList.add('hidden');
+          }
+        }
       }
       renderHomePlaylists();
     }
@@ -23823,7 +23836,7 @@
 
 
 
-        if (count > 90) { clearInterval(authPollingTimer); return; }
+        if (count > 90) { stopAuthWatcher(); return; }
 
 
 
@@ -23855,7 +23868,7 @@
 
 
 
-            clearInterval(authPollingTimer);
+            stopAuthWatcher();
 
 
 
@@ -23902,6 +23915,7 @@
 
             if (Array.isArray(freshLikes)) {
               allTracks = mergePendingLikes(freshLikes);
+              allTracks.forEach(t => { if (t) t.liked = true; });
               syncQueueFromLikes();
               saveLocalDatabase();
             }
@@ -23919,6 +23933,8 @@
 
 
             renderLikedTable();
+            renderHomeFeed(allTracks, typeof lastMixedData !== 'undefined' ? lastMixedData : null);
+            updateModalUserBadge();
 
 
 
@@ -24356,7 +24372,7 @@
 
 
 
-          const isToken = inputVal.startsWith('eyJ') || inputVal.startsWith('2-') || inputVal.startsWith('OAuth ') || inputVal.length > 40;
+          const isToken = inputVal.startsWith('eyJ') || inputVal.startsWith('2-') || inputVal.startsWith('OAuth ') || inputVal.startsWith('Bearer ') || inputVal.length > 40;
           if (!isToken) {
             submitLoginBtn.disabled = false;
             if (loginSpinner) loginSpinner.classList.add('hidden');
@@ -24384,6 +24400,7 @@
 
 
             currentUser = res.profile;
+            if (res.config) appConfig = res.config;
 
 
 
@@ -24392,6 +24409,11 @@
 
 
             allTracks = mergePendingLikes(res.likes || []);
+            allTracks.forEach(t => { if (t) t.liked = true; });
+            try {
+              localStorage.setItem('sc_local_user_profile', JSON.stringify(currentUser));
+              localStorage.removeItem('sc_session_token');
+            } catch (_) {}
 
 
 
@@ -24400,6 +24422,7 @@
 
 
             syncQueueFromLikes();
+            saveLocalDatabase();
 
 
 
@@ -24424,6 +24447,7 @@
 
 
             renderHomeFeed(allTracks, lastMixedData);
+            updateModalUserBadge();
 
 
 
@@ -25512,7 +25536,8 @@
                 saveLocalDatabase();
                 applyUserProfile(currentUser, allTracks.length);
                 renderLikedTable();
-                if (typeof lastMixedData !== 'undefined' && lastMixedData) renderHomeFeed(allTracks, lastMixedData);
+                renderHomeFeed(allTracks, typeof lastMixedData !== 'undefined' ? lastMixedData : null);
+                updateModalUserBadge();
               } else {
                 appConfig = await api.getConfig();
               }
@@ -25672,6 +25697,7 @@
 
             window.__TAURI__.event.listen('sc_auth_success', (event) => {
               try {
+                if (typeof stopAuthWatcher === 'function') stopAuthWatcher();
                 const data = event.payload;
                 if (data) {
                   if (data.profile) currentUser = data.profile;
@@ -25688,7 +25714,13 @@
                   saveLocalDatabase();
                   applyUserProfile(currentUser, allTracks.length);
                   renderLikedTable();
-                  if (typeof lastMixedData !== 'undefined' && lastMixedData) renderHomeFeed(allTracks, lastMixedData);
+                  renderHomeFeed(allTracks, typeof lastMixedData !== 'undefined' ? lastMixedData : null);
+                  updateModalUserBadge();
+                  if (typeof lastMixedData === 'undefined' || !lastMixedData) {
+                    api.getMixedSelections?.().then(mixed => {
+                      if (mixed) renderHomeFeed(allTracks, mixed);
+                    }).catch(() => {});
+                  }
                   closeLogin();
                   notify('SoundCloud аккаунт успешно подключен!', '✨');
                 }
