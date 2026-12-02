@@ -125,8 +125,9 @@ jobs:
             rm -rf whisper.zip whisper_tmp
           fi
 
-          # Download ggml-tiny model for out-of-the-box local karaoke
-          curl -sL https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin -o dist_portable/models/ggml-tiny.bin || true
+          # Download compact ggml-base-q5_1 (57 MB) + Silero VAD (<1 MB) for out-of-the-box local karaoke
+          curl -sL https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin -o dist_portable/models/ggml-base-q5_1.bin || true
+          curl -sL https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v5.1.2.bin -o dist_portable/models/ggml-silero-v5.1.2.bin || true
 
           # Create clean portable ZIP
           (cd dist_portable && 7z a -r "../ONYX-${TAG}-windows-x64.zip" .)

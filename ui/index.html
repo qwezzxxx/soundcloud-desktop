@@ -6403,7 +6403,7 @@
                   <span>Караоке с Whisper</span>
                   <span class="px-2 py-0.5 rounded-full text-[9px] font-bold bg-rose-500/20 text-rose-300 border border-rose-500/30">AI</span>
                 </div>
-                <div class="text-[11px] text-neutral-400 mt-0.5">Автоматически готовить караоке и сверять слова с найденным текстом</div>
+                <div class="text-[11px] text-neutral-400 mt-0.5">Распознавать слова и расставлять тайминги, если готового караоке нет в базе</div>
               </div>
             </div>
             <label class="relative inline-flex items-center cursor-pointer">
@@ -6411,12 +6411,12 @@
             </label>
           </div>
           <p class="text-[11px] text-neutral-400 leading-relaxed border-t border-white/5 pt-2.5">
-            Нейросеть Whisper распознает слова песни прямо на вашем компьютере и расставляет посекундные тайминги караоке. Всё работает локально «из коробки».
+            Работает локально только при открытом экране караоке, не нагружает ПК в фоне и при наличии текста с Genius/описания выравнивает тайминги по оригинальным словам (модель ~57 МБ + VAD ~1 МБ).
           </p>
           <label class="flex items-center justify-between gap-3 border-t border-white/5 pt-2.5 cursor-pointer">
             <span>
-              <span class="block text-xs font-bold text-white">Точное караоке</span>
-              <span class="block text-[11px] text-neutral-400 mt-0.5">Whisper large-v3-turbo распознаёт весь трек. При первом запуске может потребоваться скачать модель (574 МБ).</span>
+              <span class="block text-xs font-bold text-white">Точное караоке (GPU / large-v3-turbo)</span>
+              <span class="block text-[11px] text-neutral-400 mt-0.5">Повышенная точность для сложного вокала. При первом запуске скачивается крупная модель (574 МБ), требуется больше ОЗУ.</span>
             </span>
             <input id="whisper-precise-toggle" type="checkbox" class="accent-rose-500 w-4 h-4 shrink-0 cursor-pointer">
           </label>
@@ -15534,10 +15534,6 @@
 
     async function prefetchLyricsForTrack(track) {
       if (!track || !track.id) return;
-      if (automaticKaraokeEnabled(track)) {
-        if (activeWhisperJobs.size === 0) await startAutomaticKaraoke(track);
-        return;
-      }
       const cacheKey = trackLyricsKey(track);
       if (usableCachedLyrics(lyricsCache.get(cacheKey))) return;
       const cached = readTrackLyricsCache(track);
@@ -15547,10 +15543,9 @@
       }
       try {
         const res = await requestTrackLyrics(track);
-        if (res?.syncedLyrics && !usableCachedLyrics(lyricsCache.get(cacheKey))) {
+        if (res && (res.syncedLyrics || res.plainLyrics || res.instrumental) && !usableCachedLyrics(lyricsCache.get(cacheKey))) {
           lyricsCache.set(cacheKey, res);
           storeTrackLyrics(track, res);
-          return;
         }
       } catch (_) {}
     }
@@ -15949,7 +15944,6 @@
           }
           saveSessionState();
           recordRecentPlayback(track);
-          startAutomaticKaraoke(track, streamUrl);
         };
 
         discordPlaybackTrack = track;
@@ -30812,16 +30806,31 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
       return lyrics;
     }
 
+    function isImmersiveKaraokeOpen() {
+      return Boolean(typeof immersiveView !== 'undefined' && immersiveView && !immersiveView.classList.contains('hidden'));
+    }
+
+    function extractTrackDescriptionLyrics(track) {
+      const desc = track?.description?.trim();
+      if (!desc || desc.length <= 40) return null;
+      const markerMatch = /(?:^|\n)\s*#?lyrics\s*:?\s*\n([\s\S]+)/i.exec(desc);
+      const body = (markerMatch ? markerMatch[1] : desc).trim();
+      if (!body || body.length <= 40 || body.includes('http://') || body.includes('https://')) return null;
+      const lines = body.split('\n').filter(l => l.trim().length > 0);
+      return lines.length >= 3 ? body : null;
+    }
+
     function automaticKaraokeEnabled(track) {
       return Boolean(appConfig && appConfig.whisper_auto_transcribe !== false && track.id);
     }
 
-    function startAutomaticKaraoke(track, streamUrl = null) {
-      if (!automaticKaraokeEnabled(track) || localStorage.getItem('custom_lyrics_' + track.id)?.trim()) return;
+    function startAutomaticKaraoke(track, streamUrl = null, promptLyrics = null) {
+      if (!automaticKaraokeEnabled(track) || !isImmersiveKaraokeOpen() || localStorage.getItem('custom_lyrics_' + track.id)?.trim()) return;
       const cached = readTrackLyricsCache(track);
+      if (cached && !cached.isAi && (cached.syncedLyrics || cached.instrumental)) return;
       const mode = appConfig.whisper_precise ? 'precise' : 'fast';
       if (cached?.lyricsCompared === mode && (cached.whisperAttempted === mode || cached.isAi)) return;
-      return startWhisperTranscription(track, streamUrl, true);
+      return startWhisperTranscription(track, streamUrl, true, promptLyrics);
     }
 
     function whisperLyricLines(lrc) {
@@ -31073,254 +31082,94 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
 
 
       const cacheKey = `${track.id || ''}_${track.title || ''}_${track.artist || ''}`;
+      const mode = appConfig?.whisper_precise ? 'precise' : 'fast';
 
-
-
-
-
-
-
-      const pendingRecognition = startAutomaticKaraoke(track);
-      // 2. Instant In-Memory Cache (0 ms)
-
-
-
-      if (usableCachedLyrics(lyricsCache.get(cacheKey))) {
-
-
-
-        const cached = lyricsCache.get(cacheKey);
-
-
-
-        if (!isBackground && lyricsContainer && currentFetchId === lyricsFetchCounter) {
-
-
-
-          renderTrackLyrics(cached, track, lyricsContainer);
-
-
-
+      const maybeAutoAlignPlain = plainText => {
+        if (!isBackground && isImmersiveKaraokeOpen() && automaticKaraokeEnabled(track) && plainText && plainText.trim().length >= 20) {
+          startAutomaticKaraoke(track, null, plainText);
         }
+      };
 
-
-
+      // 2. Instant In-Memory Cache (0 ms)
+      if (usableCachedLyrics(lyricsCache.get(cacheKey))) {
+        const cached = lyricsCache.get(cacheKey);
+        if (!isBackground && lyricsContainer && currentFetchId === lyricsFetchCounter) {
+          renderTrackLyrics(cached, track, lyricsContainer);
+          syncBadge?.classList.toggle('hidden', !currentParsedLyrics.length);
+        }
+        if (!cached.syncedLyrics && !cached.instrumental && cached.plainLyrics && cached.whisperAttempted !== mode) {
+          maybeAutoAlignPlain(cached.plainLyrics);
+        }
         return;
-
-
-
       }
-
-
-
-
-
-
 
       const stored = readTrackLyricsCache(track);
       if (stored && (stored.syncedLyrics || stored.plainLyrics || stored.instrumental)) {
         lyricsCache.set(cacheKey, stored);
         if (!isBackground && lyricsContainer && currentFetchId === lyricsFetchCounter) {
           renderTrackLyrics(stored, track, lyricsContainer);
+          syncBadge?.classList.toggle('hidden', !currentParsedLyrics.length);
+        }
+        if (!stored.syncedLyrics && !stored.instrumental && stored.plainLyrics && stored.whisperAttempted !== mode) {
+          maybeAutoAlignPlain(stored.plainLyrics);
         }
         return;
       }
 
       // If not background, show snappy spinner
-
-
-
       if (!isBackground && lyricsContainer) {
-
-
-
         lyricsContainer.innerHTML = `
-
-
-
           <div class="flex items-center justify-center py-24 select-none">
-
-
-
             <div class="flex items-center gap-3 text-neutral-400">
-
-
-
               <svg class="w-5 h-5 animate-spin text-rose-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"></path></svg>
-
-
-
               <span class="text-sm font-medium tracking-wide">Поиск текста...</span>
-
-
-
             </div>
-
-
-
           </div>
-
-
-
         `;
-
-
-
       }
-
-
-
-
-
-
 
       let lyricsData = null;
 
-
-
-
-
-
-
-      // Tier 0: Direct Rust backend proxy (Parallel LRCLIB + Genius fallback)
-
-
-
+      // Tier 0: Direct Rust backend proxy (Parallel LRCLIB + QQ Music + Genius fallback)
       try {
-
-
-
         const rustRes = await requestTrackLyrics(track);
-
-
-
         if (rustRes && (rustRes.syncedLyrics || rustRes.plainLyrics || rustRes.instrumental)) {
-
-
-
           lyricsData = rustRes;
-
-
-
         }
-
-
-
       } catch (err) {
-
-
-
         console.warn('Rust getLyrics:', err);
-
-
-
       }
-
-
-
-
-
-
 
       const recognized = lyricsCache.get(cacheKey);
       if (recognized?.whisperAttempted && usableCachedLyrics(recognized)) lyricsData = recognized;
       if (lyricsData) {
-
-
-
         lyricsCache.set(cacheKey, lyricsData);
-
-
-
         storeTrackLyrics(track, lyricsData);
-
-
-
-
-
-
-
         if (!isBackground && lyricsContainer && currentFetchId === lyricsFetchCounter) {
-
-
-
           renderTrackLyrics(lyricsData, track, lyricsContainer);
-
-
-
+          syncBadge?.classList.toggle('hidden', !currentParsedLyrics.length);
         }
-
-
-
+        if (!lyricsData.syncedLyrics && !lyricsData.instrumental && lyricsData.plainLyrics) {
+          maybeAutoAlignPlain(lyricsData.plainLyrics);
+        }
         return;
-
-
-
       }
-
-
-
-
-
-
 
       if (isBackground) return;
-
-
-
       if (currentFetchId !== lyricsFetchCounter) return;
-
-
-
       if (!lyricsContainer) return;
 
-
-
-
-
-
-
-      // If no match, check if track.description looks like lyrics (clean plain text, >= 3 lines)
-
-
-
-      if (track.description && track.description.trim().length > 40 && !track.description.includes('http://') && !track.description.includes('https://')) {
-
-
-
-        const lines = track.description.trim().split('\n').filter(l => l.trim().length > 0);
-
-
-
-        if (lines.length >= 3) {
-
-
-
-          currentParsedLyrics = [];
-
-
-
-          renderPlainLyrics(track.description, lyricsContainer, true);
-
-
-
-          return;
-
-
-
-        }
-
-
-
+      // If no database match, check if track.description looks like lyrics
+      const descLyrics = extractTrackDescriptionLyrics(track);
+      if (descLyrics) {
+        currentParsedLyrics = [];
+        renderPlainLyrics(descLyrics, lyricsContainer, true);
+        maybeAutoAlignPlain(descLyrics);
+        return;
       }
 
-
-
-
-
-
-
       let recognitionError = null;
+      const pendingRecognition = startAutomaticKaraoke(track);
       if (pendingRecognition) {
         lyricsContainer.innerHTML = '<p data-whisper-wait role="status"></p>';
         const status = lyricsContainer.querySelector('[data-whisper-wait]');
@@ -31333,6 +31182,7 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
         const result = readTrackLyricsCache(track);
         if (result) {
           renderTrackLyrics(result, track, lyricsContainer);
+          syncBadge?.classList.toggle('hidden', !currentParsedLyrics.length);
           return;
         }
       }
@@ -31460,7 +31310,7 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
       if (status?.dataset.whisperTrack === runningWhisperTrack) {
         status.textContent = 'Whisper обрабатывает аудио…';
       }
-      runWhisperTranscription(job.track, job.streamUrl, job.automatic, job.precise)
+      runWhisperTranscription(job.track, job.streamUrl, job.automatic, job.precise, job.promptLyrics)
         .then(job.resolve, error => job.resolve(String(error?.message || error)))
         .finally(() => {
           activeWhisperJobs.delete(job.key);
@@ -31470,7 +31320,7 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
           if (next) runQueuedWhisperJob(next);
         });
     }
-    function startWhisperTranscription(explicitTrack = null, explicitStreamUrl = null, automatic = false) {
+    function startWhisperTranscription(explicitTrack = null, explicitStreamUrl = null, automatic = false, promptLyrics = null) {
       const track = explicitTrack || (currentQueue && currentTrackIndex >= 0 && currentQueue[currentTrackIndex]);
       if (!track || !track.id) return;
       const precise = Boolean(appConfig?.whisper_precise);
@@ -31479,7 +31329,7 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
       if (pending) return pending;
       let resolve;
       const promise = new Promise(done => { resolve = done; });
-      const job = { key: jobKey, track, streamUrl: explicitStreamUrl, automatic, precise, resolve };
+      const job = { key: jobKey, track, streamUrl: explicitStreamUrl, automatic, precise, promptLyrics, resolve };
       activeWhisperJobs.set(jobKey, promise);
       if (runningWhisperTrack === null) {
         runQueuedWhisperJob(job);
@@ -31493,7 +31343,7 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
       return promise;
     }
 
-    async function runWhisperTranscription(track, explicitStreamUrl, automatic, precise) {
+    async function runWhisperTranscription(track, explicitStreamUrl, automatic, precise, promptLyrics = null) {
       const requestFetchId = lyricsFetchCounter;
       const targetTrackId = String(track.id);
       const showStatus = !automatic || String(currentlyPlayingTrackId) === targetTrackId;
@@ -31513,35 +31363,58 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
       if (plainBtn) {
         plainBtn.disabled = true;
         plainBtn.classList.add('opacity-75');
-        plainBtn.innerHTML = `<span>⏳ Распознавание караоке...</span>`;
+        plainBtn.innerHTML = `<span>⏳ Выравнивание караоке...</span>`;
       }
       if (statusLine) {
         statusLine.classList.remove('hidden');
         statusLine.textContent = precise
-          ? 'Whisper large-v3-turbo распознаёт весь трек. При первом запуске ONYX может скачать модель (574 МБ).'
-          : 'Whisper распознаёт аудио. При слабом результате ONYX повторит попытку на более точной модели.';
+          ? 'Whisper large-v3-turbo распознаёт весь трек (574 МБ при первом запуске).'
+          : 'Whisper (~57 МБ) + Silero VAD выравнивает и распознаёт караоке...';
       }
 
       if (!automatic) notify(precise ? 'Точное караоке: Whisper large-v3-turbo' : 'Запущен локальный Whisper AI...', '✨');
 
       try {
         const { title, artist } = trackLyricsIdentity(track);
-        const recognition = (async () => {
-          const stream = explicitStreamUrl || getCachedStreamUrl(track.id) || await requestStreamUrl(track.id);
-          const streamUrl = typeof stream === 'object' && stream !== null ? stream.url : stream;
-          if (!streamUrl) throw new Error('Не удалось получить аудиопоток трека');
-          const data = await api.transcribeTrack(track.id, streamUrl, precise, title, artist, null);
-          if (!data?.syncedLyrics || !usableCachedLyrics(data)) throw new Error('Текст не распознан');
-          return data;
-        })().then(data => ({ data }), error => ({ error }));
         const cachedOriginal = matchedOriginalLyrics(readTrackLyricsCache(track), track);
-        const [attempt, original] = await Promise.all([
-          recognition,
-          cachedOriginal || requestTrackLyrics(track).then(data => matchedOriginalLyrics(data, track))
-        ]);
-        const recognized = attempt.data;
+        const original = cachedOriginal || await requestTrackLyrics(track).then(data => matchedOriginalLyrics(data, track)).catch(() => null);
+
+        if (original && (original.syncedLyrics || original.instrumental)) {
+          if (localStorage.getItem('custom_lyrics_' + track.id)?.trim()) return;
+          const mode = precise ? 'precise' : 'fast';
+          const result = { ...original, whisperAttempted: mode, lyricsCompared: mode };
+          lyricsCache.set(trackLyricsKey(track), result);
+          storeTrackLyrics(track, result);
+          const activeId = currentlyPlayingTrackId ? String(currentlyPlayingTrackId) : null;
+          if (activeId ? activeId !== targetTrackId : automatic || requestFetchId !== lyricsFetchCounter) return;
+          renderTrackLyrics(result, track, lyricsContainer);
+          const syncBadge = document.getElementById('lyrics-synced-badge');
+          syncBadge?.classList.toggle('hidden', !currentParsedLyrics.length);
+          if (!automatic) notify('Показан найденный синхронный текст песни', '🎤');
+          return;
+        }
+
+        const alignPrompt = (promptLyrics && String(promptLyrics).trim())
+          || original?.plainLyrics?.trim()
+          || extractTrackDescriptionLyrics(track)
+          || null;
+
+        const stream = explicitStreamUrl || getCachedStreamUrl(track.id) || await requestStreamUrl(track.id);
+        const streamUrl = typeof stream === 'object' && stream !== null ? stream.url : stream;
+        if (!streamUrl) throw new Error('Не удалось получить аудиопоток трека');
+
+        let recognized = null;
+        let recognitionError = null;
+        try {
+          const data = await api.transcribeTrack(track.id, streamUrl, precise, title, artist, alignPrompt);
+          if (!data?.syncedLyrics || !usableCachedLyrics(data)) throw new Error('Текст не распознан');
+          recognized = data;
+        } catch (err) {
+          recognitionError = err;
+        }
+
         const selected = recognized || original;
-        if (!selected) throw attempt.error;
+        if (!selected) throw (recognitionError || new Error('Текст не распознан'));
         if (!usableCachedLyrics(selected)) return;
         if (localStorage.getItem('custom_lyrics_' + track.id)?.trim()) return;
         const mode = precise ? 'precise' : 'fast';
@@ -31556,7 +31429,10 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
         renderTrackLyrics(result, track, lyricsContainer);
         const syncBadge = document.getElementById('lyrics-synced-badge');
         syncBadge?.classList.toggle('hidden', !currentParsedLyrics.length);
-        if (!automatic) notify(selected.isAi ? 'Караоке готово' : 'Показан найденный текст песни', '🎤');
+        if (!automatic) {
+          if (recognized) notify('Караоке готово', '🎤');
+          else if (recognitionError) notify(`Не удалось синхронизировать: ${recognitionError.message || recognitionError}`, '⚠️');
+        }
       } catch (err) {
         console.error('Whisper transcribe error:', err);
         const msg = err && err.message ? err.message : String(err || '');
