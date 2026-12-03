@@ -3994,13 +3994,13 @@ impl SoundCloudClient {
 
 
                                             if let Some(audio_url) = s_json.get("url").and_then(|v| v.as_str()) {
-
-
-
+                                                #[cfg(target_os = "linux")]
+                                                if tc.get("format").and_then(|f| f.get("protocol")).and_then(|p| p.as_str()) == Some("hls") {
+                                                    if let Some(proxied) = crate::auth_server::register_hls_stream(audio_url) {
+                                                        return Ok(proxied);
+                                                    }
+                                                }
                                                 return Ok(audio_url.to_string());
-
-
-
                                             }
 
 
