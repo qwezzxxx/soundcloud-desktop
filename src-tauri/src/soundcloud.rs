@@ -3880,6 +3880,27 @@ impl SoundCloudClient {
 
 
 
+                        #[cfg(target_os = "linux")]
+                        {
+                            // GStreamer 1.20 hlsdemux (bundled in AppImage) struggles with fMP4 (audio/mp4)
+                            // HLS segments; prefer audio/mpegurl (MP3 HLS) first on Linux.
+                            for tc in transcodings {
+                                let proto = tc.get("format").and_then(|f| f.get("protocol")).and_then(|p| p.as_str()).unwrap_or("");
+                                let mime = tc.get("format").and_then(|f| f.get("mime_type")).and_then(|m| m.as_str()).unwrap_or("");
+                                if proto == "hls" && !proto.contains("encrypted") && !mime.contains("mp4") {
+                                    unencrypted_candidates.push(tc);
+                                }
+                            }
+                            for tc in transcodings {
+                                let proto = tc.get("format").and_then(|f| f.get("protocol")).and_then(|p| p.as_str()).unwrap_or("");
+                                let mime = tc.get("format").and_then(|f| f.get("mime_type")).and_then(|m| m.as_str()).unwrap_or("");
+                                if proto == "hls" && !proto.contains("encrypted") && mime.contains("mp4") {
+                                    unencrypted_candidates.push(tc);
+                                }
+                            }
+                        }
+
+                        #[cfg(not(target_os = "linux"))]
                         for tc in transcodings {
 
 

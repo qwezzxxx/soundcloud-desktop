@@ -15637,7 +15637,7 @@
 
     function attachPlaybackHls(media, url, onFatal, onManifest = null) {
       const hls = new Hls({
-        enableWorker: true,
+        enableWorker: !isPlatformLinux,
         lowLatencyMode: false,
         startFragPrefetch: true,
         backBufferLength: 30,
@@ -15980,9 +15980,25 @@
           } catch (_) {}
           audioEngine.src = streamUrl;
           audioEngine.play().then(handlePlaybackStart).catch(err => {
-            console.log('Native audio play error:', err.message);
-            if (requestId === currentPlayRequestId && err.name !== 'AbortError') {
+            logD('Native Linux audio play error: ' + (err && err.message ? err.message : err));
+            if (requestId !== currentPlayRequestId || err.name === 'AbortError') return;
+            if (isHls && window.Hls && Hls.isSupported()) {
+              currentHls = attachPlaybackHls(audioEngine, streamUrl, (hls, data) => {
+                if (requestId !== currentPlayRequestId) return;
+                handleActiveHlsFailure(track, hls, data);
+              }, () => {
+                if (requestId !== currentPlayRequestId) return;
+                audioEngine.play().then(handlePlaybackStart).catch(e => {
+                  logD('Linux HLS fallback play error: ' + (e && e.message ? e.message : e));
+                  setPlayerLoading(false);
+                  notify("⚠️ Ошибка воспроизведения");
+                  handleTrackPlaybackFailure(track, 'linuxHlsFallbackError');
+                });
+              });
+            } else {
+              setPlayerLoading(false);
               notify("⚠️ Ошибка воспроизведения");
+              handleTrackPlaybackFailure(track, 'nativePlayError');
             }
           });
         } else if (isHls && window.Hls && Hls.isSupported()) {

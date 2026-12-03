@@ -219,6 +219,9 @@ async fn transcribe_track(
 #[tauri::command]
 fn log_debug(msg: String) {
     use std::io::Write;
+    #[cfg(target_os = "linux")]
+    let p = resolve_config_path().with_file_name("debug_play.log");
+    #[cfg(not(target_os = "linux"))]
     let p = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("debug_play.log"))).unwrap_or_else(|| std::path::PathBuf::from("debug_play.log"));
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
         let _ = writeln!(f, "{}", msg);
