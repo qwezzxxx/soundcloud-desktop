@@ -4982,7 +4982,7 @@
 
 
 
-    <div class="flex-1 min-h-0 overflow-y-auto px-8 py-4 pb-12">
+    <div class="flex-1 min-h-0 min-w-0 overflow-y-auto px-8 py-4 pb-12">
 
 
 
@@ -7284,7 +7284,7 @@
 
 
 
-      <div class="flex items-center gap-3 w-[clamp(220px,28vw,340px)] shrink-0">
+      <div class="flex items-center gap-3 w-[340px] shrink-0">
 
 
 
@@ -15965,9 +15965,29 @@
             audioEngine.dispatchEvent(new Event(event));
           }
           handlePlaybackStart();
+        } else if (isHls && window.Hls && Hls.isSupported()) {
+          if (isPlatformLinux) {
+            try {
+              audioEngine.removeAttribute('crossOrigin');
+              audioEngine.crossOrigin = null;
+            } catch (_) {}
+          }
+          const media = audioEngine;
+          currentHls = attachPlaybackHls(media, streamUrl, (hls, data) => {
+            if (requestId !== currentPlayRequestId) return;
+            handleActiveHlsFailure(track, hls, data);
+          }, () => {
+            if (requestId !== currentPlayRequestId) return;
+            media.play().then(handlePlaybackStart).catch(e => {
+              logD('HLS play error: ' + (e && e.message ? e.message : e));
+              if (requestId === currentPlayRequestId && e.name !== 'AbortError') {
+                setPlayerLoading(false);
+                notify("⚠️ Ошибка воспроизведения");
+                handleTrackPlaybackFailure(track, 'hlsPlayError');
+              }
+            });
+          });
         } else if (isPlatformLinux) {
-          // WebKitGTK on Linux: Use native GStreamer playback directly.
-          // Hls.js with MediaSource causes thread deadlocks in WebKitGTK when switching tracks.
           try {
             audioEngine.removeAttribute('crossOrigin');
             audioEngine.crossOrigin = null;
@@ -15976,33 +15996,9 @@
           audioEngine.play().then(handlePlaybackStart).catch(err => {
             logD('Native Linux audio play error: ' + (err && err.message ? err.message : err));
             if (requestId !== currentPlayRequestId || err.name === 'AbortError') return;
-            if (isHls && window.Hls && Hls.isSupported()) {
-              currentHls = attachPlaybackHls(audioEngine, streamUrl, (hls, data) => {
-                if (requestId !== currentPlayRequestId) return;
-                handleActiveHlsFailure(track, hls, data);
-              }, () => {
-                if (requestId !== currentPlayRequestId) return;
-                audioEngine.play().then(handlePlaybackStart).catch(e => {
-                  logD('Linux HLS fallback play error: ' + (e && e.message ? e.message : e));
-                  setPlayerLoading(false);
-                  notify("⚠️ Ошибка воспроизведения");
-                  handleTrackPlaybackFailure(track, 'linuxHlsFallbackError');
-                });
-              });
-            } else {
-              setPlayerLoading(false);
-              notify("⚠️ Ошибка воспроизведения");
-              handleTrackPlaybackFailure(track, 'nativePlayError');
-            }
-          });
-        } else if (isHls && window.Hls && Hls.isSupported()) {
-          const media = audioEngine;
-          currentHls = attachPlaybackHls(media, streamUrl, (hls, data) => {
-            if (requestId !== currentPlayRequestId) return;
-            handleActiveHlsFailure(track, hls, data);
-          }, () => {
-            if (requestId !== currentPlayRequestId) return;
-            media.play().then(handlePlaybackStart).catch(e => console.log('HLS play error:', e.message));
+            setPlayerLoading(false);
+            notify("⚠️ Ошибка воспроизведения");
+            handleTrackPlaybackFailure(track, 'nativePlayError');
           });
         } else if (isHls) {
           // HLS stream but MSE/Hls.js is unavailable - a raw playlist can never be demuxed
