@@ -2,7 +2,7 @@
 
 :scope{color-scheme:dark;--base:#000;--panel:#111;--ink:#f2f2f2;--muted:#aaa;--accent:#fff;--line:#8883}
 *{box-sizing:border-box}
-:scope{color:var(--ink);font:14px/1.5 "Segoe UI",Arial,sans-serif}
+:scope{color:var(--ink);font:14px/1.5 "Segoe UI","Inter","Cantarell","Noto Sans",system-ui,sans-serif}
 .settings-shell{max-width:1120px;margin:auto;padding:4px 0 24px}
 header{display:flex;align-items:baseline;justify-content:space-between;gap:16px;border-bottom:1px solid var(--line);padding-bottom:20px;margin-bottom:28px}
 header h1{font-weight:630;font-size:clamp(26px,3.4vw,38px);line-height:1.2;letter-spacing:-.045em}
@@ -84,7 +84,7 @@ summary::after{content:"";width:7px;height:7px;border:solid currentColor;border-
 #settings-cards :is(#color-value,#accent-value)::-webkit-slider-runnable-track{height:7px;background:linear-gradient(90deg,#000,var(--bright-color))}
 #settings-cards :is(#color-value,#accent-value)::-webkit-slider-thumb{margin-top:-3px}
 #custom-theme-editor .color-tools label{justify-content:space-between;color:var(--muted);font-size:11px;letter-spacing:.07em}
-#custom-theme-editor #color-code{width:9ch;height:auto;text-align:right;color:var(--ink);cursor:text;font:500 13px "Segoe UI",sans-serif}
+#custom-theme-editor #color-code{width:9ch;height:auto;text-align:right;color:var(--ink);cursor:text;font:500 13px "Segoe UI","Inter","Cantarell","Noto Sans",system-ui,sans-serif}
 #settings-cards div:has(> .accent-btn){display:grid;grid-template-columns:repeat(10,32px);gap:10px;align-items:center}
 #settings-cards .accent-btn ~ .w-px{display:none}
 #settings-cards div:has(> #custom-accent-picker){grid-column:1/-1;justify-self:start;height:32px;margin-top:2px;background:var(--surface);border:1px solid var(--edge);border-radius:8px;padding:0 5px;gap:7px}
