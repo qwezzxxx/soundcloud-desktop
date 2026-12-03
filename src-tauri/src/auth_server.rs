@@ -28,55 +28,6 @@ pub fn begin_browser_login() -> Result<String, String> {
 const STREAM_TTL: Duration = Duration::from_secs(3600);
 const MAX_STREAM_TICKETS: usize = 2048;
 static STREAM_TICKETS: OnceLock<Mutex<HashMap<String, (tauri::Url, Instant)>>> = OnceLock::new();
-static HLS_TICKETS: OnceLock<Mutex<HashMap<String, (tauri::Url, Instant)>>> = OnceLock::new();
-static HLS_HTTP_CLIENT: OnceLock<Option<reqwest::Client>> = OnceLock::new();
-
-fn is_soundcloud_cdn_url(url: &tauri::Url) -> bool {
-    url.scheme() == "https" && url.port_or_known_default() == Some(443)
-        && url.username().is_empty() && url.password().is_none()
-        && url.host_str().is_some_and(|host| {
-            host == "sndcdn.com" || host.ends_with(".sndcdn.com")
-                || host == "soundcloud.cloud" || host.ends_with(".soundcloud.cloud")
-                || host == "soundcloud.com" || host.ends_with(".soundcloud.com")
-        })
-}
-
-pub fn register_hls_stream(raw: &str) -> Option<String> {
-    let url = tauri::Url::parse(raw).ok()?;
-    if !is_soundcloud_cdn_url(&url) { return None; }
-    let key = random_ticket().ok()?;
-    let mut tickets = HLS_TICKETS.get_or_init(Mutex::default).lock().ok()?;
-    tickets.retain(|_, (_, created)| created.elapsed() < STREAM_TTL);
-    if tickets.len() >= MAX_STREAM_TICKETS {
-        let oldest = tickets.iter().min_by_key(|(_, (_, created))| *created)?.0.clone();
-        tickets.remove(&oldest);
-    }
-    tickets.insert(key.clone(), (url, Instant::now()));
-    Some(format!("http://{AUTH_ADDRESS}/sc-hls?key={key}"))
-}
-
-fn hls_url_for_ticket(key: &str) -> Option<tauri::Url> {
-    let tickets = HLS_TICKETS.get()?.lock().ok()?;
-    let (url, created) = tickets.get(key)?;
-    (created.elapsed() < STREAM_TTL).then(|| url.clone())
-}
-
-fn get_hls_http_client() -> Option<&'static reqwest::Client> {
-    HLS_HTTP_CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .tcp_keepalive(std::time::Duration::from_secs(60))
-            .timeout(Duration::from_secs(45))
-            .redirect(reqwest::redirect::Policy::custom(|attempt| {
-                if attempt.previous().len() >= 5 || !is_soundcloud_cdn_url(attempt.url()) {
-                    attempt.stop()
-                } else {
-                    attempt.follow()
-                }
-            }))
-            .build()
-            .ok()
-    }).as_ref()
-}
 
 fn is_youtube_media_url(url: &tauri::Url) -> bool {
     url.scheme() == "https" && url.port_or_known_default() == Some(443)
@@ -204,9 +155,6 @@ pub fn start_auth_server(sc: Arc<SoundCloudClient>, app: AppHandle) {
                         match (method, path) {
                             ("GET" | "HEAD" | "OPTIONS", path) if path.starts_with("/stream?key=") => {
                                 serve_stream(&mut stream, method, path, &request_str).await;
-                            }
-                            ("GET" | "HEAD" | "OPTIONS", path) if path.starts_with("/sc-hls?key=") => {
-                                serve_hls_stream(&mut stream, method, path, &request_str).await;
                             }
                             ("GET", path) if path == "/" || path == "/login" || path.starts_with("/login") => {
                                 write_login_page(&mut stream, "200 OK", LOGIN_STEPS).await;
@@ -523,97 +471,4 @@ fn urldecode(input: &str) -> String {
     urlencoding::decode(&with_spaces)
         .map(|cow| cow.into_owned())
         .unwrap_or(with_spaces)
-}
-
-async fn serve_hls_stream(stream: &mut TcpStream, method: &str, path: &str, headers: &str) {
-    let key = path["/sc-hls?key=".len()..].split('&').next().unwrap_or("");
-    let Some(playlist_url) = hls_url_for_ticket(key) else {
-        write_empty(stream, "404 Not Found").await;
-        return;
-    };
-    let origin = request_header(headers, "Origin").filter(|origin| {
-        matches!(*origin, "http://tauri.localhost" | "https://tauri.localhost" | "tauri://localhost")
-    });
-    let cors = origin.map(|origin| format!("Access-Control-Allow-Origin: {origin}\r\nVary: Origin\r\n")).unwrap_or_default();
-    if method == "OPTIONS" {
-        if origin.is_none() {
-            write_empty(stream, "403 Forbidden").await;
-            return;
-        }
-        let response = format!("HTTP/1.1 204 No Content\r\n{cors}Access-Control-Allow-Methods: GET, HEAD, OPTIONS\r\nConnection: close\r\n\r\n");
-        let _ = stream.write_all(response.as_bytes()).await;
-        return;
-    }
-
-    let Some(client) = get_hls_http_client() else {
-        write_empty(stream, "502 Bad Gateway").await;
-        return;
-    };
-
-    let Ok(m3u_res) = client.get(playlist_url.clone()).send().await else {
-        write_empty(stream, "502 Bad Gateway").await;
-        return;
-    };
-    if !m3u_res.status().is_success() {
-        write_empty(stream, "502 Bad Gateway").await;
-        return;
-    }
-    let Ok(m3u_text) = m3u_res.text().await else {
-        write_empty(stream, "502 Bad Gateway").await;
-        return;
-    };
-
-    let mut urls: Vec<tauri::Url> = Vec::new();
-    let mut is_mp4 = false;
-    for line in m3u_text.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() { continue; }
-        if let Some(rest) = trimmed.strip_prefix("#EXT-X-MAP:") {
-            if let Some(uri_start) = rest.find("URI=\"") {
-                let after = &rest[uri_start + 5..];
-                if let Some(uri_end) = after.find('"') {
-                    let raw_uri = &after[..uri_end];
-                    if let Ok(resolved) = playlist_url.join(raw_uri) {
-                        if is_soundcloud_cdn_url(&resolved) {
-                            is_mp4 = true;
-                            urls.push(resolved);
-                        }
-                    }
-                }
-            }
-            continue;
-        }
-        if trimmed.starts_with('#') { continue; }
-        if let Ok(resolved) = playlist_url.join(trimmed) {
-            if is_soundcloud_cdn_url(&resolved) {
-                if resolved.path().ends_with(".m4s") || resolved.path().ends_with(".mp4") {
-                    is_mp4 = true;
-                }
-                urls.push(resolved);
-            }
-        }
-    }
-
-    if urls.is_empty() {
-        write_empty(stream, "502 Bad Gateway").await;
-        return;
-    }
-
-    let content_type = if is_mp4 { "audio/mp4" } else { "audio/mpeg" };
-    let head = format!(
-        "HTTP/1.1 200 OK\r\n{cors}Content-Type: {content_type}\r\nX-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
-    );
-    if stream.write_all(head.as_bytes()).await.is_err() || method == "HEAD" {
-        return;
-    }
-
-    for seg_url in urls {
-        let Ok(mut seg_res) = client.get(seg_url).send().await else { break; };
-        if !seg_res.status().is_success() { break; }
-        while let Ok(Some(chunk)) = seg_res.chunk().await {
-            if stream.write_all(&chunk).await.is_err() {
-                return;
-            }
-        }
-    }
 }
