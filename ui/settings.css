@@ -206,6 +206,9 @@ body #login-modal :is(#btn-browser-login, #submit-login-btn) * { color: inherit 
 #login-modal :is(#btn-browser-login, #submit-login-btn):hover { filter: brightness(.94); }
 #login-modal #btn-oauth-window-login:hover { background: color-mix(in srgb, var(--ink) 9%, var(--surface)) !important; }
 #login-modal :is(button, input):focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
-#login-modal #modal-user-badge.text-emerald-400 { color: light-dark(#146238, #94ebaf) !important; background: light-dark(#e2f5e9, #19362a) !important; }
-#login-modal #login-status-msg:is(.text-red-400, .text-rose-400) { color: light-dark(#8a162b, #ffb4bf); }
-#login-modal #login-status-msg.text-orange-400 { color: light-dark(#753900, #ffd19c); }
+#login-modal #modal-user-badge.text-emerald-400 { color: #94ebaf !important; background: #19362a !important; }
+#login-modal #login-status-msg:is(.text-red-400, .text-rose-400) { color: #ffb4bf; }
+#login-modal #login-status-msg.text-orange-400 { color: #ffd19c; }
+body.theme-light #login-modal #modal-user-badge.text-emerald-400 { color: #146238 !important; background: #e2f5e9 !important; }
+body.theme-light #login-modal #login-status-msg:is(.text-red-400, .text-rose-400) { color: #8a162b; }
+body.theme-light #login-modal #login-status-msg.text-orange-400 { color: #753900; }

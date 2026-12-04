@@ -350,6 +350,13 @@
     html.platform-linux .animate-pulse {
       animation: none !important;
     }
+    html.platform-linux #player-content-shell > .overflow-y-auto {
+      contain: layout style;
+    }
+    html.platform-linux :is(.liked-track-row, .search-result-row, .card-glass, .card-dark, .wave-track-row) {
+      transition: background-color 0.08s linear, border-color 0.08s linear !important;
+      box-shadow: none !important;
+    }
 
 
 
