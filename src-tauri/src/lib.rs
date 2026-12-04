@@ -16,7 +16,7 @@ use soundcloud::{AppConfig, FormattedTrack, SoundCloudClient};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use tauri::State;
+use tauri::{Manager, State};
 
 pub struct AppState {
     pub sc: Arc<SoundCloudClient>,
