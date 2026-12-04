@@ -27689,47 +27689,28 @@
 
 
     window.addEventListener('keydown', (e) => {
-
-
-
-
-
-
-
-      if (recentlyPlayedDialog.open || e.target.closest?.('#home-recently-played button')) return;
-      const tag = (e.target.tagName || '').toLowerCase();
-
-
-
-
-
-
-
-      if (tag === 'input' || tag === 'textarea' || e.target.isContentEditable) {
-
-
-
-
-
-
-
-        return;
-
-
-
-
-
-
-
+      if (recentlyPlayedDialog?.open) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target;
+      const tag = (target?.tagName || '').toLowerCase();
+      if (tag === 'textarea' || tag === 'select' || target?.isContentEditable) return;
+      if (tag === 'input') {
+        const type = (target.type || 'text').toLowerCase();
+        if (!['range', 'checkbox', 'radio', 'button', 'submit', 'color'].includes(type)) {
+          return;
+        }
       }
 
-
-
-
-
-
-
-      if (e.code === 'Space') {
+      if (e.key === 'MediaPlayPause') {
+        e.preventDefault();
+        togglePlay();
+      } else if (e.key === 'MediaTrackNext') {
+        e.preventDefault();
+        playNextTrack();
+      } else if (e.key === 'MediaTrackPrevious') {
+        e.preventDefault();
+        playPrevTrack();
+      } else if (e.code === 'Space') {
 
 
 
@@ -27969,7 +27950,7 @@
 
 
 
-    });
+    }, true);
 
 
 
