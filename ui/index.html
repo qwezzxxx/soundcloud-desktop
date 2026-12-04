@@ -346,6 +346,10 @@
       filter: blur(18px) !important;
       transform: none !important;
     }
+    html.platform-linux .animate-blob-morph,
+    html.platform-linux .animate-pulse {
+      animation: none !important;
+    }
 
 
 
@@ -27329,11 +27333,11 @@
         }
         if (!playing || !visible) return;
         if (karaoke) updateLyricsSync();
-        if (!analyserNode && !isPlatformLinux && !karaoke) return;
+        if (!analyserNode && !karaoke) return;
         visualizerAnimFrameId = requestAnimationFrame(renderVisualizer);
         const t = performance.now() / 1000;
 
-        if ((analyserNode || isPlatformLinux) && t - lastWaveSample >= 1 / (analyserNode ? 60 : 30)) {
+        if ((analyserNode || isPlatformLinux) && t - lastWaveSample >= 1 / (analyserNode ? 60 : 12)) {
           const dt = Math.min(0.1, t - lastWaveSample);
           if (!lastWaveSample) {
             displayedBands = bands;
@@ -27711,21 +27715,11 @@
         e.preventDefault();
         playPrevTrack();
       } else if (e.code === 'Space') {
-
-
-
-
-
-
-
         e.preventDefault();
-
-
-
-
-
-
-
+        e.stopPropagation();
+        if (target?.tagName === 'BUTTON' || target?.closest?.('button')) {
+          target.closest?.('button')?.blur?.();
+        }
         togglePlay();
 
 
@@ -27951,6 +27945,28 @@
 
 
     }, true);
+
+    window.addEventListener('keyup', (e) => {
+      if (e.code !== 'Space' || recentlyPlayedDialog?.open) return;
+      const target = e.target;
+      const tag = (target?.tagName || '').toLowerCase();
+      if (tag === 'textarea' || tag === 'select' || target?.isContentEditable) return;
+      if (tag === 'input') {
+        const type = (target.type || 'text').toLowerCase();
+        if (!['range', 'checkbox', 'radio', 'button', 'submit', 'color'].includes(type)) return;
+      }
+      e.preventDefault();
+    }, true);
+
+    if (window.__TAURI__?.event?.listen) {
+      window.__TAURI__.event.listen('mpris-control', ({ payload }) => {
+        if (payload === 'play_pause') togglePlay();
+        else if (payload === 'play') { if (!isPlaying) togglePlay(); }
+        else if (payload === 'pause') { if (isPlaying) togglePlay(); }
+        else if (payload === 'next') playNextTrack();
+        else if (payload === 'prev') playPrevTrack();
+      });
+    }
 
 
 

@@ -18,14 +18,14 @@ pub struct DiscordManager {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DiscordPlayback {
-    title: String,
-    artist: String,
-    cover: String,
+    pub(crate) title: String,
+    pub(crate) artist: String,
+    pub(crate) cover: String,
     permalink_url: Option<String>,
-    is_playing: bool,
+    pub(crate) is_playing: bool,
     is_buffering: bool,
     position: f64,
-    duration: f64,
+    pub(crate) duration: f64,
     rate: f64,
 }
 

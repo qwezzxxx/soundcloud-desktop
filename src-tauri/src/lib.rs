@@ -1,5 +1,7 @@
 mod auth_server;
 mod discord;
+#[cfg(target_os = "linux")]
+mod mpris;
 mod soundcloud;
 mod multi_providers;
 #[cfg(windows)]
@@ -608,13 +610,32 @@ fn open_url(url: String) -> Result<(), String> {
 fn update_discord_activity(
     playback: DiscordPlayback,
     state: State<'_, AppState>,
+    app: tauri::AppHandle,
 ) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    if let Some(mpris) = app.try_state::<mpris::MprisManager>() {
+        mpris.update(
+            playback.title.clone(),
+            playback.artist.clone(),
+            playback.cover.clone(),
+            playback.is_playing,
+            playback.duration,
+        );
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = app;
     state.discord.set_activity(playback);
     Ok(())
 }
 
 #[tauri::command]
-fn clear_discord_activity(state: State<'_, AppState>) -> Result<(), String> {
+fn clear_discord_activity(state: State<'_, AppState>, app: tauri::AppHandle) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    if let Some(mpris) = app.try_state::<mpris::MprisManager>() {
+        mpris.clear();
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = app;
     state.discord.clear_activity();
     Ok(())
 }
@@ -783,6 +804,8 @@ pub fn run() {
             updater::start(app.handle())?;
 
             use tauri::Manager;
+            #[cfg(target_os = "linux")]
+            app.manage(mpris::MprisManager::start(app.handle().clone()));
             auth_server::start_auth_server(app.state::<AppState>().sc.clone(), app.handle().clone());
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.set_background_color(Some(bg_color));
