@@ -335,6 +335,17 @@
     html.platform-linux body {
       background-attachment: scroll;
     }
+    /* Disable CPU-bound backdrop-filter blur on Linux WebKitGTK (WEBKIT_DISABLE_DMABUF_RENDERER=1) */
+    html.platform-linux *,
+    html.platform-linux *::before,
+    html.platform-linux *::after {
+      -webkit-backdrop-filter: none !important;
+      backdrop-filter: none !important;
+    }
+    html.platform-linux #immersive-ambient-bg {
+      filter: blur(18px) !important;
+      transform: none !important;
+    }
 
 
 
