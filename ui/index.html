@@ -27347,7 +27347,7 @@
         visualizerAnimFrameId = requestAnimationFrame(renderVisualizer);
         const t = performance.now() / 1000;
 
-        if ((analyserNode || isPlatformLinux) && t - lastWaveSample >= 1 / (analyserNode ? 60 : 15)) {
+        if ((analyserNode || isPlatformLinux) && t - lastWaveSample >= 1 / (analyserNode ? 60 : 20)) {
           const dt = Math.min(0.1, t - lastWaveSample);
           if (!lastWaveSample) {
             displayedBands = bands;
@@ -27355,21 +27355,24 @@
           }
           lastWaveSample = t;
           if (!analyserNode) {
-            const position = audioEngine.currentTime;
+            const position = audioEngine.currentTime || 0;
             const duration = audioEngine.duration;
             const samples = linuxWaveSamples;
+            let energy = 0.65;
+            if (samples && Number.isFinite(duration) && duration > 0) {
+              const at = Math.min(samples.length - 1, Math.max(0, (position / duration) * (samples.length - 1)));
+              const left = Math.floor(at);
+              energy = samples[left] + (samples[Math.min(left + 1, samples.length - 1)] - samples[left]) * (at - left);
+              energy = Math.max(0.22, Math.min(1, energy * 1.15));
+            }
+            const volume = audioEngine.muted ? 0 : Math.sqrt(audioEngine.volume);
+            const smooth = 1 - Math.exp(-dt / 0.07);
             bands.forEach((band, i) => {
-              let level;
-              if (samples && Number.isFinite(duration) && duration > 0) {
-                const offset = (i - (bands.length - 1) / 2) * 0.1;
-                const at = Math.min(samples.length - 1, Math.max(0, (position + offset) / duration * (samples.length - 1)));
-                const left = Math.floor(at);
-                level = samples[left] + (samples[Math.min(left + 1, samples.length - 1)] - samples[left]) * (at - left);
-              } else {
-                level = 0.18 + 0.62 * Math.sin(position * 3 + i * 0.71) ** 2;
-              }
-              const volume = audioEngine.muted ? 0 : Math.sqrt(audioEngine.volume);
-              band.bar.setAttribute('y1', (band.baseline - band.travel * level * volume).toFixed(2));
+              const contour = 0.38 + 0.62 * Math.sin(Math.PI * (i + 0.5) / bands.length);
+              const pulse = 0.52 + 0.48 * Math.abs(Math.sin(t * 6.2 + i * 1.35) * Math.cos(t * 3.7 - i * 0.85));
+              const target = Math.min(1, energy * contour * pulse);
+              band.level += (target - band.level) * smooth;
+              band.bar.setAttribute('y1', (band.baseline - band.travel * band.level * volume).toFixed(2));
             });
             return;
           }
