@@ -25668,16 +25668,19 @@
 
           fresh.forEach(t => { if (t) t.liked = true; });
           allTracks = mergePendingLikes(fresh);
-          if (!playerSessionTrack && getActiveTabId() === 'tab-library') syncQueueFromLikes();
-          saveLocalDatabase();
-          renderLikedTable();
-          applyUserProfile(currentUser, allTracks.length);
-          if (typeof renderHomeFeed === 'function') {
-            renderHomeFeed(allTracks, lastMixedData);
+          const diff = fresh.length - oldLen;
+          const changed = oldFirstId !== newFirstId || diff !== 0;
+          if (changed || isManual) {
+            if (!playerSessionTrack && getActiveTabId() === 'tab-library') syncQueueFromLikes();
+            saveLocalDatabase();
+            renderLikedTable();
+            applyUserProfile(currentUser, allTracks.length);
+            if (typeof renderHomeFeed === 'function') {
+              renderHomeFeed(allTracks, lastMixedData);
+            }
           }
 
-          const diff = fresh.length - oldLen;
-          if (oldFirstId !== newFirstId || diff !== 0) {
+          if (changed) {
             const countText = diff > 0 ? `+${diff}` : `${diff}`;
             notify(`Медиатека обновлена! (${countText} трек.)`, '✓');
           } else if (isManual) {
@@ -27340,11 +27343,11 @@
         }
         if (!playing || !visible) return;
         if (karaoke) updateLyricsSync();
-        if (!analyserNode && !karaoke) return;
+        if (!analyserNode && !isPlatformLinux && !karaoke) return;
         visualizerAnimFrameId = requestAnimationFrame(renderVisualizer);
         const t = performance.now() / 1000;
 
-        if ((analyserNode || isPlatformLinux) && t - lastWaveSample >= 1 / (analyserNode ? 60 : 12)) {
+        if ((analyserNode || isPlatformLinux) && t - lastWaveSample >= 1 / (analyserNode ? 60 : 15)) {
           const dt = Math.min(0.1, t - lastWaveSample);
           if (!lastWaveSample) {
             displayedBands = bands;
