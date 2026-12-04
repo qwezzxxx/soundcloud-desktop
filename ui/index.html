@@ -27285,8 +27285,15 @@
         const response = await fetch(url, { signal: request.signal, credentials: 'omit' });
         if (!response.ok) return;
         const { samples, height } = await response.json();
-        if (!request.signal.aborted && Array.isArray(samples) && samples.length && height > 0) {
-          linuxWaveSamples = samples.map(value => Math.min(1, Math.max(0, Number(value) / height || 0)));
+        if (!request.signal.aborted && Array.isArray(samples) && samples.length) {
+          let peak = Number(height) || 0;
+          let maxSample = 0;
+          for (let i = 0; i < samples.length; i++) {
+            const v = Number(samples[i]) || 0;
+            if (v > maxSample) maxSample = v;
+          }
+          const norm = maxSample > 0 ? maxSample : (peak > 0 ? peak : 1);
+          linuxWaveSamples = samples.map(value => Math.min(1, Math.max(0, (Number(value) || 0) / norm)));
         }
       } catch (_) { /* Tracks without a waveform use the playback indicator. */ }
     }
@@ -27358,19 +27365,34 @@
             const position = audioEngine.currentTime || 0;
             const duration = audioEngine.duration;
             const samples = linuxWaveSamples;
-            let energy = 0.65;
-            if (samples && Number.isFinite(duration) && duration > 0) {
-              const at = Math.min(samples.length - 1, Math.max(0, (position / duration) * (samples.length - 1)));
-              const left = Math.floor(at);
-              energy = samples[left] + (samples[Math.min(left + 1, samples.length - 1)] - samples[left]) * (at - left);
-              energy = Math.max(0.22, Math.min(1, energy * 1.15));
-            }
             const volume = audioEngine.muted ? 0 : Math.sqrt(audioEngine.volume);
-            const smooth = 1 - Math.exp(-dt / 0.07);
+            const smooth = 1 - Math.exp(-dt / 0.06);
+            let centerSample = 0.6;
+            let localAvg = 0.5;
+            if (samples && Number.isFinite(duration) && duration > 0) {
+              const centerAt = Math.min(samples.length - 1, Math.max(0, (position / duration) * (samples.length - 1)));
+              const cIdx = Math.floor(centerAt);
+              centerSample = samples[cIdx] + (samples[Math.min(cIdx + 1, samples.length - 1)] - samples[cIdx]) * (centerAt - cIdx);
+              let sum = 0;
+              let cnt = 0;
+              for (let k = Math.max(0, cIdx - 6); k <= Math.min(samples.length - 1, cIdx + 6); k++) {
+                sum += samples[k];
+                cnt++;
+              }
+              localAvg = cnt ? sum / cnt : centerSample;
+            }
+            const onset = Math.max(0, centerSample - localAvg) * 1.8;
             bands.forEach((band, i) => {
-              const contour = 0.38 + 0.62 * Math.sin(Math.PI * (i + 0.5) / bands.length);
-              const pulse = 0.52 + 0.48 * Math.abs(Math.sin(t * 6.2 + i * 1.35) * Math.cos(t * 3.7 - i * 0.85));
-              const target = Math.min(1, energy * contour * pulse);
+              let sampleVal = centerSample;
+              if (samples && Number.isFinite(duration) && duration > 0) {
+                const offsetSec = (i - (bands.length - 1) / 2) * (bands.length > 10 ? 0.045 : 0.08);
+                const at = Math.min(samples.length - 1, Math.max(0, ((position + offsetSec) / duration) * (samples.length - 1)));
+                const left = Math.floor(at);
+                sampleVal = samples[left] + (samples[Math.min(left + 1, samples.length - 1)] - samples[left]) * (at - left);
+              }
+              const contour = 0.55 + 0.45 * Math.sin(Math.PI * (i + 0.5) / bands.length);
+              const micro = 0.78 + 0.22 * Math.sin(t * 7.5 + i * 1.6);
+              const target = Math.min(1, Math.max(0.08, (sampleVal * 0.85 + onset) * contour * micro));
               band.level += (target - band.level) * smooth;
               band.bar.setAttribute('y1', (band.baseline - band.travel * band.level * volume).toFixed(2));
             });
