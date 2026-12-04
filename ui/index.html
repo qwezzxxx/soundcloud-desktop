@@ -27419,7 +27419,7 @@
 
 
 
-      if (!('mediaSession' in navigator) || !track) return;
+      if (isPlatformLinux || !('mediaSession' in navigator) || !track) return;
 
 
 
@@ -27547,7 +27547,7 @@
 
 
 
-      if (!('mediaSession' in navigator)) return;
+      if (isPlatformLinux || !('mediaSession' in navigator)) return;
 
 
 
@@ -27705,13 +27705,13 @@
         }
       }
 
-      if (e.key === 'MediaPlayPause') {
+      if (!isPlatformLinux && e.key === 'MediaPlayPause') {
         e.preventDefault();
         togglePlay();
-      } else if (e.key === 'MediaTrackNext') {
+      } else if (!isPlatformLinux && e.key === 'MediaTrackNext') {
         e.preventDefault();
         playNextTrack();
-      } else if (e.key === 'MediaTrackPrevious') {
+      } else if (!isPlatformLinux && e.key === 'MediaTrackPrevious') {
         e.preventDefault();
         playPrevTrack();
       } else if (e.code === 'Space') {
