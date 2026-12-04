@@ -2052,6 +2052,14 @@
       color: #ffffff !important;
     }
 
+    /* Immersive lyrics view base background (prevents bleed-through on Linux WebKitGTK) */
+    #immersive-player-view {
+      background-color: var(--custom-base, #08070d);
+    }
+    html.theme-oled #immersive-player-view {
+      background-color: #000000;
+    }
+
     /* Immersive lyrics view in Light Mode */
     body.theme-light #immersive-player-view {
       background-color: #ffffff !important;
