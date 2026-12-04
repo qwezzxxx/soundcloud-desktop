@@ -26507,19 +26507,10 @@
         return;
       }
 
-      if (isPlatformLinux) {
-        // Linux WebKitGTK fix: bypass createMediaElementSource & crossOrigin to eliminate GStreamer deadlock
-        try {
-          audioEngine.removeAttribute('crossOrigin');
-          audioEngine.crossOrigin = null;
-        } catch (_) {}
-        isAudioContextInit = true;
-        startVisualizerLoop();
-        return;
-      }
-
       try {
-        for (const media of playbackAudio) media.crossOrigin = "anonymous";
+        if (!isPlatformLinux) {
+          for (const media of playbackAudio) media.crossOrigin = "anonymous";
+        }
 
 
 
@@ -27354,14 +27345,25 @@
         visualizerAnimFrameId = requestAnimationFrame(renderVisualizer);
         const t = performance.now() / 1000;
 
-        if ((analyserNode || isPlatformLinux) && t - lastWaveSample >= 1 / (analyserNode ? 60 : 20)) {
+        if ((analyserNode || isPlatformLinux) && t - lastWaveSample >= 1 / (analyserNode ? (isPlatformLinux ? 24 : 60) : 20)) {
           const dt = Math.min(0.1, t - lastWaveSample);
           if (!lastWaveSample) {
             displayedBands = bands;
             (karaoke ? karaokeGroup : waveGroup).setAttribute('opacity', '.95');
           }
           lastWaveSample = t;
-          if (!analyserNode) {
+          let useFft = !!analyserNode;
+          if (useFft) {
+            analyserNode.getFloatFrequencyData(spectrumBins);
+            if (isPlatformLinux) {
+              let maxBin = -Infinity;
+              for (let k = 0; k < spectrumBins.length; k++) {
+                if (spectrumBins[k] > maxBin) maxBin = spectrumBins[k];
+              }
+              if (maxBin <= -120) useFft = false;
+            }
+          }
+          if (!useFft) {
             const position = audioEngine.currentTime || 0;
             const duration = audioEngine.duration;
             const samples = linuxWaveSamples;
@@ -27398,7 +27400,6 @@
             });
             return;
           }
-          analyserNode.getFloatFrequencyData(spectrumBins);
           const binHz = audioCtx.sampleRate / analyserNode.fftSize;
           const follow = 1 - Math.exp(-dt / 0.38);
           for (const band of bands) {
@@ -27438,7 +27439,7 @@
     // Add audio listeners for reliable activation
     if (typeof audioEngine !== 'undefined' && audioEngine) {
       onPlaybackAudio('play', () => {
-        if (!isPlatformLinux && typeof initAudioPipeline === 'function') initAudioPipeline();
+        if (typeof initAudioPipeline === 'function') initAudioPipeline();
         if (typeof startVisualizerLoop === 'function') startVisualizerLoop();
       });
       onPlaybackAudio('playing', () => {
