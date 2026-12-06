@@ -18,14 +18,14 @@ pub struct DiscordManager {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DiscordPlayback {
-    title: String,
-    artist: String,
-    cover: String,
+    pub(crate) title: String,
+    pub(crate) artist: String,
+    pub(crate) cover: String,
     permalink_url: Option<String>,
-    is_playing: bool,
+    pub(crate) is_playing: bool,
     is_buffering: bool,
     position: f64,
-    duration: f64,
+    pub(crate) duration: f64,
     rate: f64,
 }
 
@@ -187,10 +187,9 @@ impl DiscordManager {
             if let Some(url) = &track_url {
                 assets.insert("large_url".into(), serde_json::json!(url.as_str()));
             }
-            assets.insert(
-                "large_text".to_string(),
-                serde_json::json!(if state.show_status { "ONYX SOUND" } else if state.show_track { title } else { "Music" }),
-            );
+            if state.show_status {
+                assets.insert("large_text".to_string(), serde_json::json!("ONYX SOUND"));
+            }
         }
         // Mirror the player's button independently of the activity name.
         assets.insert(
@@ -303,6 +302,10 @@ mod tests {
                     let link = show_track.then_some("https://soundcloud.com/artist/track");
                     assert_eq!(activity["details_url"].as_str(), link);
                     assert_eq!(activity["assets"]["large_url"].as_str(), link);
+                    assert_eq!(
+                        activity["assets"].get("large_text").and_then(Value::as_str),
+                        show_status.then_some("ONYX SOUND")
+                    );
                     assert!(activity["state"].as_str().unwrap().contains("by Artist"));
                     assert_eq!(activity.get("timestamps").is_some(), is_playing);
                     if !is_playing {

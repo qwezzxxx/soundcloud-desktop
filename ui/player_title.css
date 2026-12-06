@@ -25,6 +25,7 @@
   background: color-mix(in srgb, var(--sc-surface, var(--panel-bg)) 70%, transparent);
   border: 1px solid color-mix(in srgb, currentColor 16%, transparent);
   border-radius: 6px;
+  -webkit-backdrop-filter: blur(var(--glass-blur, 12px));
   backdrop-filter: blur(var(--glass-blur, 12px));
 }
 

@@ -297,7 +297,7 @@ async fn serve_stream(stream: &mut TcpStream, method: &str, path: &str, headers:
     let media_type = response.headers().get(reqwest::header::CONTENT_TYPE).and_then(|value| value.to_str().ok())
         .and_then(|value| value.split(';').next())
         .map(|value| value.trim().to_ascii_lowercase())
-        .filter(|value| value.starts_with("audio/") || value == "application/octet-stream");
+        .filter(|value| value.starts_with("audio/") || value == "video/mp4" || value == "application/octet-stream");
     if media_type.is_none() && response.status().is_success() {
         write_empty(stream, "502 Bad Gateway").await;
         return;

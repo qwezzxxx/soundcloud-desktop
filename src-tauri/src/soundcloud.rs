@@ -21,6 +21,10 @@ use tokio::io::AsyncWriteExt;
 
 
 const DEFAULT_CLIENT_ID: &str = "QhVEWrrJKvW4uSU5u5EoI0FTXYUGzy5k";
+const FAST_WHISPER_MODEL: &str = "base-q5_1";
+const FAST_WHISPER_MODEL_SIZE: u64 = 59_707_625;
+const SILERO_VAD_MODEL_FILE: &str = "ggml-silero-v5.1.2.bin";
+const SILERO_VAD_MODEL_SIZE: u64 = 885_098;
 const PRECISE_WHISPER_MODEL: &str = "large-v3-turbo-q5_0";
 const PRECISE_WHISPER_MODEL_SIZE: u64 = 574_041_195;
 
@@ -535,9 +539,16 @@ static YT_STREAM_URL_CACHE: std::sync::OnceLock<
     std::sync::Mutex<std::collections::HashMap<String, (String, std::time::Instant)>>,
 > = std::sync::OnceLock::new();
 
+static YT_VISITOR_CACHE: std::sync::OnceLock<
+    std::sync::Mutex<(String, std::time::Instant)>,
+> = std::sync::OnceLock::new();
+
+static YT_HTTP_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+
 pub struct SoundCloudClient {
     http: reqwest::Client,
     config_path: PathBuf,
+    config_cache: std::sync::RwLock<Option<AppConfig>>,
     like_rate_limited_until: std::sync::Mutex<Option<std::time::Instant>>,
     likes_revision: std::sync::Mutex<u64>,
     like_requests: tokio::sync::Mutex<()>,
@@ -599,6 +610,7 @@ impl SoundCloudClient {
         Self {
             http,
             config_path: config_path.as_ref().to_path_buf(),
+            config_cache: std::sync::RwLock::new(None),
             like_rate_limited_until: std::sync::Mutex::new(None),
             likes_revision: std::sync::Mutex::new(0),
             like_requests: tokio::sync::Mutex::new(()),
@@ -660,33 +672,19 @@ impl SoundCloudClient {
     }
 
     pub fn load_config(&self) -> AppConfig {
-
-
-
-        if let Ok(content) = fs::read_to_string(&self.config_path) {
-
-
-
-            if let Ok(cfg) = serde_json::from_str::<AppConfig>(&content) {
-
-
-
-                return cfg;
-
-
-
+        if let Ok(guard) = self.config_cache.read() {
+            if let Some(ref cached) = *guard {
+                return cached.clone();
             }
-
-
-
         }
-
-
-
-        AppConfig::default()
-
-
-
+        let loaded = fs::read_to_string(&self.config_path)
+            .ok()
+            .and_then(|content| serde_json::from_str::<AppConfig>(&content).ok())
+            .unwrap_or_default();
+        if let Ok(mut guard) = self.config_cache.write() {
+            *guard = Some(loaded.clone());
+        }
+        loaded
     }
 
 
@@ -733,11 +731,25 @@ impl SoundCloudClient {
     }
 
     fn write_config_file(&self, cfg: &AppConfig) -> Result<(), String> {
-        let directory = self.config_path.parent().filter(|path| !path.as_os_str().is_empty()).unwrap_or(Path::new("."));
-        let mut staged = tempfile::NamedTempFile::new_in(directory).map_err(|e| e.to_string())?;
-        serde_json::to_writer_pretty(staged.as_file_mut(), cfg).map_err(|e| e.to_string())?;
-        staged.as_file().sync_all().map_err(|e| e.to_string())?;
+        use std::io::{BufWriter, Write};
+        let directory = self
+            .config_path
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let mut staged = tempfile::Builder::new()
+            .prefix(".onyx-config-")
+            .tempfile_in(directory)
+            .map_err(|e| e.to_string())?;
+        {
+            let mut writer = BufWriter::new(staged.as_file_mut());
+            serde_json::to_writer(&mut writer, cfg).map_err(|e| e.to_string())?;
+            writer.flush().map_err(|e| e.to_string())?;
+        }
         staged.persist(&self.config_path).map_err(|e| e.error.to_string())?;
+        if let Ok(mut guard) = self.config_cache.write() {
+            *guard = Some(cfg.clone());
+        }
         Ok(())
     }
 
@@ -1438,104 +1450,207 @@ impl SoundCloudClient {
         dir
     }
 
-    pub fn find_whisper(precise: bool) -> Option<PathBuf> {
-        if precise {
-            let relative = Path::new("whisper").join("cuda").join("whisper-cli.exe");
-            let preferred = std::env::current_exe().ok()
-                .and_then(|exe| exe.parent().map(|dir| dir.join(&relative)))
-                .filter(|path| path.is_file());
-            let local = Path::new(r"F:\Soundcloud").join(relative);
-            if let Some(path) = preferred.or_else(|| local.is_file().then_some(local)) {
-                return Some(path);
+    pub fn find_whisper_candidates() -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        let mut push_unique = |p: PathBuf| {
+            if p.is_file() && !out.contains(&p) {
+                out.push(p);
             }
-        }
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(dir) = exe.parent() {
+        };
+
+        #[cfg(windows)]
+        {
+            // 1. Prefer CUDA binary first if present (fast even for compact models on NVIDIA GPUs)
+            let cuda_rel = Path::new("whisper").join("cuda").join("whisper-cli.exe");
+            if let Ok(exe) = std::env::current_exe() {
+                if let Some(dir) = exe.parent() {
+                    push_unique(dir.join(&cuda_rel));
+                }
+            }
+            push_unique(Path::new(r"F:\Soundcloud").join(&cuda_rel));
+            if let Ok(appdata) = std::env::var("APPDATA") {
+                push_unique(PathBuf::from(appdata).join("com.onyx.player").join(&cuda_rel));
+            }
+
+            // 2. CPU fallbacks
+            if let Ok(exe) = std::env::current_exe() {
+                if let Some(dir) = exe.parent() {
+                    for name in &["whisper-cli.exe", "whisper.exe"] {
+                        push_unique(dir.join(name));
+                        push_unique(dir.join("whisper").join(name));
+                    }
+                }
+            }
+            for name in &["whisper-cli.exe", "whisper.exe"] {
+                push_unique(PathBuf::from(r"F:\Soundcloud").join(name));
+                push_unique(PathBuf::from(r"F:\Soundcloud\whisper").join(name));
+            }
+            if let Ok(appdata) = std::env::var("APPDATA") {
+                let base = PathBuf::from(appdata).join("com.onyx.player").join("whisper");
                 for name in &["whisper-cli.exe", "whisper.exe"] {
-                    let cand = dir.join(name);
-                    if cand.exists() { return Some(cand); }
-                    let cand_sub = dir.join("whisper").join(name);
-                    if cand_sub.exists() { return Some(cand_sub); }
+                    push_unique(base.join(name));
                 }
             }
         }
-        for name in &["whisper-cli.exe", "whisper.exe"] {
-            let cand_f = PathBuf::from(r"F:\Soundcloud").join(name);
-            if cand_f.exists() { return Some(cand_f); }
-            let cand_f_sub = PathBuf::from(r"F:\Soundcloud\whisper").join(name);
-            if cand_f_sub.exists() { return Some(cand_f_sub); }
-        }
-        if let Ok(appdata) = std::env::var("APPDATA") {
-            let base = PathBuf::from(appdata).join("com.onyx.player").join("whisper");
-            for name in &["whisper-cli.exe", "whisper.exe"] {
-                let cand = base.join(name);
-                if cand.exists() { return Some(cand); }
+        #[cfg(not(windows))]
+        {
+            const NAMES: [&str; 3] = ["whisper-cli", "whisper", "whisper-cpp"];
+            if let Ok(exe) = std::env::current_exe() {
+                if let Some(dir) = exe.parent() {
+                    for name in &NAMES {
+                        push_unique(dir.join(name));
+                        push_unique(dir.join("whisper").join(name));
+                    }
+                }
+            }
+            if let Ok(xdg_data) = std::env::var("XDG_DATA_HOME") {
+                let base = PathBuf::from(xdg_data).join("onyx").join("whisper");
+                for name in &NAMES {
+                    push_unique(base.join(name));
+                }
+            }
+            if let Ok(home) = std::env::var("HOME") {
+                let home_path = PathBuf::from(&home);
+                for name in &NAMES {
+                    push_unique(home_path.join(".local").join("bin").join(name));
+                    push_unique(home_path.join(".local").join("share").join("onyx").join("whisper").join(name));
+                    push_unique(home_path.join(".config").join("onyx").join("whisper").join(name));
+                    push_unique(home_path.join(".config").join("com.onyx.player").join("whisper").join(name));
+                }
+            }
+            if let Some(path_var) = std::env::var_os("PATH") {
+                for dir in std::env::split_paths(&path_var) {
+                    for name in &NAMES {
+                        push_unique(dir.join(name));
+                    }
+                }
+            }
+            for dir in &["/usr/local/bin", "/usr/bin"] {
+                for name in &NAMES {
+                    push_unique(Path::new(dir).join(name));
+                }
             }
         }
-        None
+        out
+    }
+
+    pub fn find_whisper(_precise: bool) -> Option<PathBuf> {
+        Self::find_whisper_candidates().into_iter().next()
+    }
+
+    fn model_search_paths(filename: &str, config_dir: Option<&Path>) -> Vec<PathBuf> {
+        let mut candidates = Vec::new();
+        let mut push_unique = |p: PathBuf| {
+            if !candidates.contains(&p) {
+                candidates.push(p);
+            }
+        };
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                push_unique(dir.join(filename));
+                push_unique(dir.join("models").join(filename));
+                push_unique(dir.join("whisper").join(filename));
+            }
+        }
+        #[cfg(windows)]
+        {
+            push_unique(PathBuf::from(r"F:\Soundcloud\models").join(filename));
+            push_unique(PathBuf::from(r"F:\Soundcloud").join(filename));
+            if let Ok(appdata) = std::env::var("APPDATA") {
+                push_unique(PathBuf::from(appdata).join("com.onyx.player").join("models").join(filename));
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            if let Ok(xdg_data) = std::env::var("XDG_DATA_HOME") {
+                push_unique(PathBuf::from(xdg_data).join("onyx").join("models").join(filename));
+            }
+            if let Ok(home) = std::env::var("HOME") {
+                let home_path = PathBuf::from(home);
+                push_unique(home_path.join(".local").join("share").join("onyx").join("models").join(filename));
+                push_unique(home_path.join(".config").join("onyx").join("models").join(filename));
+                push_unique(home_path.join(".config").join("com.onyx.player").join("models").join(filename));
+            }
+            push_unique(PathBuf::from("/usr/local/share/whisper").join(filename));
+            push_unique(PathBuf::from("/usr/share/whisper").join(filename));
+        }
+        if let Some(cfg) = config_dir {
+            push_unique(cfg.join("models").join(filename));
+        }
+        candidates
     }
 
     pub fn find_whisper_model() -> Option<PathBuf> {
-        let model_names = ["ggml-tiny.bin", "ggml-base.bin", "ggml-small.bin"];
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(dir) = exe.parent() {
-                for name in &model_names {
-                    let cand = dir.join(name);
-                    if cand.exists() { return Some(cand); }
-                    let cand_m = dir.join("models").join(name);
-                    if cand_m.exists() { return Some(cand_m); }
-                    let cand_w = dir.join("whisper").join(name);
-                    if cand_w.exists() { return Some(cand_w); }
-                }
-            }
-        }
+        let model_names = [
+            "ggml-base-q5_1.bin",
+            "ggml-base.bin",
+            "ggml-small-q5_1.bin",
+            "ggml-small.bin",
+            "ggml-tiny.bin",
+        ];
         for name in &model_names {
-            let cand_f = PathBuf::from(r"F:\Soundcloud\models").join(name);
-            if cand_f.exists() { return Some(cand_f); }
-            let cand_f_root = PathBuf::from(r"F:\Soundcloud").join(name);
-            if cand_f_root.exists() { return Some(cand_f_root); }
-        }
-        if let Ok(appdata) = std::env::var("APPDATA") {
-            let base = PathBuf::from(appdata).join("com.onyx.player").join("models");
-            for name in &model_names {
-                let cand = base.join(name);
-                if cand.exists() { return Some(cand); }
+            if let Some(path) = Self::model_search_paths(name, None).into_iter().find(|p| p.is_file()) {
+                return Some(path);
             }
         }
         None
     }
 
     pub fn find_ffmpeg() -> Option<PathBuf> {
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(dir) = exe.parent() {
-                let cand = dir.join("ffmpeg.exe");
-                if cand.exists() { return Some(cand); }
-                let cand_sub = dir.join("whisper").join("ffmpeg.exe");
-                if cand_sub.exists() { return Some(cand_sub); }
+        #[cfg(not(windows))]
+        {
+            if let Ok(exe) = std::env::current_exe() {
+                if let Some(dir) = exe.parent() {
+                    let cand = dir.join("ffmpeg");
+                    if cand.is_file() { return Some(cand); }
+                    let cand_sub = dir.join("whisper").join("ffmpeg");
+                    if cand_sub.is_file() { return Some(cand_sub); }
+                }
+            }
+            if let Some(path_var) = std::env::var_os("PATH") {
+                for dir in std::env::split_paths(&path_var) {
+                    let cand = dir.join("ffmpeg");
+                    if cand.is_file() { return Some(cand); }
+                }
+            }
+            for dir in &["/usr/local/bin", "/usr/bin"] {
+                let cand = Path::new(dir).join("ffmpeg");
+                if cand.is_file() { return Some(cand); }
             }
         }
-        let cand_f = PathBuf::from(r"F:\Soundcloud\whisper\ffmpeg.exe");
-        if cand_f.exists() { return Some(cand_f); }
-        let cand_f2 = PathBuf::from(r"F:\Soundcloud\ffmpeg.exe");
-        if cand_f2.exists() { return Some(cand_f2); }
+        #[cfg(windows)]
+        {
+            if let Ok(exe) = std::env::current_exe() {
+                if let Some(dir) = exe.parent() {
+                    let cand = dir.join("ffmpeg.exe");
+                    if cand.exists() { return Some(cand); }
+                    let cand_sub = dir.join("whisper").join("ffmpeg.exe");
+                    if cand_sub.exists() { return Some(cand_sub); }
+                }
+            }
+            let cand_f = PathBuf::from(r"F:\Soundcloud\whisper\ffmpeg.exe");
+            if cand_f.exists() { return Some(cand_f); }
+            let cand_f2 = PathBuf::from(r"F:\Soundcloud\ffmpeg.exe");
+            if cand_f2.exists() { return Some(cand_f2); }
 
-        if let Ok(p) = std::env::var("LOCALAPPDATA") {
-            let win_get = PathBuf::from(p).join("Microsoft").join("WinGet").join("Packages");
-            if win_get.exists() {
-                if let Ok(entries) = std::fs::read_dir(&win_get) {
-                    for entry in entries.flatten() {
-                        let path = entry.path();
-                        if path.is_dir() {
-                            let fname = path.file_name().unwrap_or_default().to_string_lossy().to_string();
-                            if fname.contains("FFmpeg") {
-                                let c1 = path.join("ffmpeg.exe");
-                                if c1.exists() { return Some(c1); }
-                                let c2 = path.join("bin").join("ffmpeg.exe");
-                                if c2.exists() { return Some(c2); }
-                                if let Ok(subs) = std::fs::read_dir(&path) {
-                                    for sub in subs.flatten() {
-                                        let c3 = sub.path().join("bin").join("ffmpeg.exe");
-                                        if c3.exists() { return Some(c3); }
+            if let Ok(p) = std::env::var("LOCALAPPDATA") {
+                let win_get = PathBuf::from(p).join("Microsoft").join("WinGet").join("Packages");
+                if win_get.exists() {
+                    if let Ok(entries) = std::fs::read_dir(&win_get) {
+                        for entry in entries.flatten() {
+                            let path = entry.path();
+                            if path.is_dir() {
+                                let fname = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+                                if fname.contains("FFmpeg") {
+                                    let c1 = path.join("ffmpeg.exe");
+                                    if c1.exists() { return Some(c1); }
+                                    let c2 = path.join("bin").join("ffmpeg.exe");
+                                    if c2.exists() { return Some(c2); }
+                                    if let Ok(subs) = std::fs::read_dir(&path) {
+                                        for sub in subs.flatten() {
+                                            let c3 = sub.path().join("bin").join("ffmpeg.exe");
+                                            if c3.exists() { return Some(c3); }
+                                        }
                                     }
                                 }
                             }
@@ -1548,72 +1663,160 @@ impl SoundCloudClient {
     }
 
     pub async fn ensure_whisper_model(&self) -> Result<PathBuf, String> {
-        if let Some(m) = Self::find_whisper_model() {
-            return Ok(m);
-        }
-        self.ensure_whisper_model_named("tiny").await
-    }
-
-    async fn ensure_whisper_model_named(&self, model_name: &str) -> Result<PathBuf, String> {
-        let filename = format!("ggml-{}.bin", model_name);
-        let model_size = (model_name == PRECISE_WHISPER_MODEL).then_some(PRECISE_WHISPER_MODEL_SIZE);
-        let base_dir = self.config_path.parent().unwrap_or(Path::new(".")).join("models");
-        let target = base_dir.join(&filename);
-        let mut candidates = Vec::new();
-
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(dir) = exe.parent() {
-                candidates.push(dir.join(&filename));
-                candidates.push(dir.join("models").join(&filename));
-                candidates.push(dir.join("whisper").join(&filename));
+        let cfg_dir = self.config_path.parent();
+        for name in ["ggml-base-q5_1.bin", "ggml-base.bin", "ggml-small-q5_1.bin", "ggml-small.bin"] {
+            if let Some(path) = Self::model_search_paths(name, cfg_dir).into_iter().find(|p| p.is_file()) {
+                return Ok(path);
             }
         }
-        candidates.push(PathBuf::from(r"F:\Soundcloud\models").join(&filename));
-        candidates.push(PathBuf::from(r"F:\Soundcloud").join(&filename));
-        if let Ok(appdata) = std::env::var("APPDATA") {
-            candidates.push(PathBuf::from(appdata).join("com.onyx.player").join("models").join(&filename));
+        match self.ensure_whisper_model_named(FAST_WHISPER_MODEL).await {
+            Ok(path) => Ok(path),
+            Err(err) => {
+                if let Some(tiny) = Self::model_search_paths("ggml-tiny.bin", cfg_dir).into_iter().find(|p| p.is_file()) {
+                    Ok(tiny)
+                } else {
+                    Err(err)
+                }
+            }
         }
-        candidates.push(target.clone());
+    }
 
-        if let Some(path) = candidates.into_iter().find(|path| {
-            path.metadata().is_ok_and(|meta| meta.is_file() && model_size.unwrap_or(meta.len()) == meta.len())
+    async fn download_model_file(&self, filename: &str, url: &str, expected_size: Option<u64>, timeout_secs: u64) -> Result<PathBuf, String> {
+        let cfg_dir = self.config_path.parent();
+        let base_dir = cfg_dir.unwrap_or(Path::new(".")).join("models");
+        let target = base_dir.join(filename);
+        if let Some(path) = Self::model_search_paths(filename, cfg_dir).into_iter().find(|path| {
+            path.metadata().is_ok_and(|meta| meta.is_file() && expected_size.unwrap_or(meta.len()) == meta.len())
         }) {
             return Ok(path);
         }
 
         fs::create_dir_all(&base_dir).map_err(|e| format!("Не удалось создать папку моделей Whisper: {}", e))?;
-        let url = format!("https://huggingface.co/ggerganov/whisper.cpp/resolve/main/{}?download=true", filename);
         let mut response = self.http.get(url)
-            .timeout(std::time::Duration::from_secs(1800))
+            .timeout(std::time::Duration::from_secs(timeout_secs))
             .send().await.and_then(reqwest::Response::error_for_status)
-            .map_err(|e| format!("Не удалось скачать модель Whisper {}: {}", model_name, e))?;
-        let expected_size = model_size.or(response.content_length());
+            .map_err(|e| format!("Не удалось скачать модель {}: {}", filename, e))?;
+        let content_len = expected_size.or(response.content_length());
         let (file, staged_path) = tempfile::NamedTempFile::new_in(&base_dir)
             .map_err(|e| format!("Не удалось создать временный файл модели: {}", e))?.into_parts();
         let mut file = tokio::fs::File::from_std(file);
         let mut written = 0_u64;
-        while let Some(chunk) = response.chunk().await.map_err(|e| format!("Загрузка Whisper прервана: {}", e))? {
-            file.write_all(&chunk).await.map_err(|e| format!("Не удалось записать модель Whisper: {}", e))?;
+        while let Some(chunk) = response.chunk().await.map_err(|e| format!("Загрузка модели прервана: {}", e))? {
+            file.write_all(&chunk).await.map_err(|e| format!("Не удалось записать модель: {}", e))?;
             written += chunk.len() as u64;
         }
-        if written == 0 || expected_size.is_some_and(|size| size != written) {
-            return Err(format!("Модель Whisper {} загружена не полностью", model_name));
+        if written == 0 || content_len.is_some_and(|size| size != written) {
+            return Err(format!("Модель {} загружена не полностью", filename));
         }
-        file.flush().await.map_err(|e| format!("Не удалось завершить запись модели Whisper: {}", e))?;
+        file.flush().await.map_err(|e| format!("Не удалось завершить запись модели: {}", e))?;
         drop(file);
-        staged_path.persist(&target).map_err(|e| format!("Не удалось сохранить модель Whisper: {}", e))?;
+        staged_path.persist(&target).map_err(|e| format!("Не удалось сохранить модель: {}", e))?;
         Ok(target)
     }
 
+    async fn ensure_whisper_model_named(&self, model_name: &str) -> Result<PathBuf, String> {
+        let filename = format!("ggml-{}.bin", model_name);
+        let model_size = match model_name {
+            PRECISE_WHISPER_MODEL => Some(PRECISE_WHISPER_MODEL_SIZE),
+            FAST_WHISPER_MODEL => Some(FAST_WHISPER_MODEL_SIZE),
+            _ => None,
+        };
+        let url = format!("https://huggingface.co/ggerganov/whisper.cpp/resolve/main/{}?download=true", filename);
+        self.download_model_file(&filename, &url, model_size, 1800).await
+    }
+
+    async fn ensure_silero_vad_model(&self) -> Option<PathBuf> {
+        let url = format!("https://huggingface.co/ggml-org/whisper-vad/resolve/main/{}?download=true", SILERO_VAD_MODEL_FILE);
+        self.download_model_file(SILERO_VAD_MODEL_FILE, &url, Some(SILERO_VAD_MODEL_SIZE), 45).await.ok()
+    }
+
+    async fn whisper_supports_vad(exe: &Path) -> bool {
+        let mut cmd = tokio::process::Command::new(exe);
+        cmd.kill_on_drop(true).arg("--help");
+        #[cfg(windows)]
+        cmd.creation_flags(0x08000000);
+        let Ok(Ok(out)) = tokio::time::timeout(std::time::Duration::from_secs(5), cmd.output()).await else {
+            return false;
+        };
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        stdout.contains("--vad") || stderr.contains("--vad")
+    }
+
+    fn dtw_preset_for_model(model_path: &Path) -> Option<&'static str> {
+        let name = model_path.file_name()?.to_string_lossy().to_lowercase();
+        if name.contains("large-v3-turbo") {
+            Some("large.v3.turbo")
+        } else if name.contains("small") {
+            Some("small")
+        } else if name.contains("base") {
+            Some("base")
+        } else if name.contains("tiny") {
+            Some("tiny")
+        } else {
+            None
+        }
+    }
+
+    fn infer_whisper_language_and_prompt(title: Option<&str>, artist: Option<&str>, prompt: Option<&str>) -> (&'static str, Option<String>) {
+        let check_russian_script = |text: &str| -> (usize, usize, bool) {
+            let mut cyr = 0usize;
+            let mut lat = 0usize;
+            let mut has_ru_specific = false;
+            for ch in text.chars() {
+                if ('\u{0400}'..='\u{04FF}').contains(&ch) {
+                    cyr += 1;
+                    if matches!(ch, 'ы' | 'э' | 'ъ' | 'ё' | 'Ы' | 'Э' | 'Ъ' | 'Ё') {
+                        has_ru_specific = true;
+                    }
+                } else if ch.is_ascii_alphabetic() {
+                    lat += 1;
+                }
+            }
+            (cyr, lat, has_ru_specific)
+        };
+
+        if let Some(raw_lyrics) = prompt.map(str::trim).filter(|p| p.chars().count() >= 20) {
+            let mut clean_lines = Vec::new();
+            let mut char_len = 0usize;
+            for line in raw_lyrics.lines() {
+                let l = line.trim();
+                if l.is_empty() || (l.starts_with('[') && l.ends_with(']')) {
+                    continue;
+                }
+                clean_lines.push(l);
+                char_len += l.chars().count() + 1;
+                if char_len >= 240 {
+                    break;
+                }
+            }
+            let joined = clean_lines.join(" ");
+            let snippet: String = joined.chars().take(240).collect();
+            let (cyr, lat, has_ru_specific) = check_russian_script(raw_lyrics);
+            let lang = if cyr >= 6 && cyr > lat && has_ru_specific { "ru" } else { "auto" };
+            return (lang, (!snippet.is_empty()).then_some(snippet));
+        }
+
+        let meta = format!("{} {}", title.unwrap_or(""), artist.unwrap_or(""));
+        let (cyr, lat, has_ru_specific) = check_russian_script(&meta);
+        if cyr >= 3 && cyr > lat && has_ru_specific {
+            ("ru", None)
+        } else {
+            ("auto", None)
+        }
+    }
+
     fn whisper_has_lyric_words(text: &str) -> bool {
-        let label = text.trim().trim_matches(|c: char| c.is_whitespace() || "[]()♪♫«»\"'".contains(c));
+        let label = text.trim().trim_matches(|c: char| c.is_whitespace() || "[]()♪♫«»\"'.,!?…".contains(c));
         if !label.chars().any(char::is_alphanumeric) {
             return false;
         }
         let lower = label.to_lowercase();
         let is_noise = matches!(
             lower.as_str(),
-            "music" | "instrumental" | "background music" | "музыка" | "инструментал" | "апплодисменты" | "applause"
+            "music" | "instrumental" | "background music" | "музыка" | "инструментал"
+                | "аплодисменты" | "апплодисменты" | "applause" | "singing" | "пение"
+                | "bell" | "laughter" | "смех" | "sigh" | "вздох" | "тишина" | "silence"
         ) || lower.contains("субтитр")
           || lower.contains("subtitl")
           || lower.contains("dimator")
@@ -1636,8 +1839,12 @@ impl SoundCloudClient {
           || lower.contains("подписывайтесь")
           || lower.contains("ставьте лайк")
           || lower.contains("приятного просмотра")
+          || lower.contains("продолжение следует")
+          || lower.contains("to be continued")
           || lower.contains("thank you for watching")
-          || lower.contains("thanks for watching");
+          || lower.contains("thanks for watching")
+          || lower.contains("благодарю за просмотр")
+          || lower.contains("спасибо за просмотр");
         !is_noise
     }
 
@@ -1658,17 +1865,24 @@ impl SoundCloudClient {
             .join("\n")
     }
 
-    fn whisper_output_is_low_quality(lrc: &str, json_path: &Path, precise: bool) -> bool {
+    fn normalize_lyric_line_key(line: &str) -> String {
+        line.split(|c: char| !c.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase()
+    }
+
+    fn whisper_output_is_low_quality(lrc: &str, _json_path: &Path, precise: bool) -> bool {
         let lines = lrc.lines()
             .map(Self::whisper_line_text)
             .filter(|line| Self::whisper_has_lyric_words(line))
             .collect::<Vec<_>>();
         let normalized = lines.iter()
-            .map(|line| line.split(|c: char| !c.is_alphanumeric())
-                .filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ").to_lowercase())
+            .map(|line| Self::normalize_lyric_line_key(line))
             .collect::<Vec<_>>();
         if normalized.iter().any(|line| line.starts_with("this is a production of the u s department of"))
-            || (2..=3).any(|period| normalized.len() >= period * 4
+            || (2..=3).any(|period| normalized.len() >= period * 5
                 && normalized.iter().skip(period).zip(&normalized).all(|(line, previous)| line == previous))
         {
             return true;
@@ -1677,11 +1891,10 @@ impl SoundCloudClient {
             .flat_map(|line| line.split_whitespace())
             .filter(|word| word.chars().any(char::is_alphanumeric))
             .count();
-        if words < 3 {
+        if words < 3 || lines.len() < 2 {
             return true;
         }
         if precise {
-            // Long runs of one line can occur when music is mistaken for vocals.
             let mut previous = "";
             let mut run = 0;
             let mut longest = 0;
@@ -1692,33 +1905,13 @@ impl SoundCloudClient {
                 previous = line;
                 count += 1;
             }
-            if (longest == count && longest >= 3)
+            if (longest == count && longest >= 4)
                 || (longest >= 8 && longest * 2 >= count)
-                || (longest >= 4 && longest * 4 >= count * 3)
             {
                 return true;
             }
         }
-
-        let Ok(json_text) = fs::read_to_string(json_path) else { return false; };
-        let Ok(data) = serde_json::from_str::<Value>(&json_text) else { return false; };
-        let Some(segments) = data.get("transcription").and_then(Value::as_array) else { return false; };
-        let mut scored = 0usize;
-        let mut weak = 0usize;
-        for segment in segments {
-            let Some(text) = segment.get("text").and_then(Value::as_str) else { continue; };
-            if !Self::whisper_has_lyric_words(text) { continue; }
-            let token_probs = segment.get("tokens").and_then(Value::as_array)
-                .into_iter().flatten()
-                .filter_map(|token| token.get("p").and_then(Value::as_f64))
-                .collect::<Vec<_>>();
-            if !token_probs.is_empty() {
-                scored += 1;
-                let mean_probability = token_probs.iter().sum::<f64>() / token_probs.len() as f64;
-                if mean_probability < 0.12 { weak += 1; }
-            }
-        }
-        scored > 0 && weak * 2 >= scored
+        false
     }
 
     pub async fn transcribe_audio_stream(
@@ -1735,28 +1928,46 @@ impl SoundCloudClient {
             return Err("Invalid track id".to_string());
         }
 
+        let has_prompt_lyrics = prompt.map(str::trim).is_some_and(|p| p.chars().count() >= 20);
         // Serialize decoding and check the cache again for queued requests.
         let _job = self.whisper_job.lock().await;
         let cache_dir = self.lyrics_cache_dir();
-        let suffix_v3 = if precise { "large-v3-turbo-q5.v3" } else { "v3" };
-        let suffix_v2 = if precise { "large-v3-turbo-q5.v2" } else { "v2" };
-        let cache_file_v3 = cache_dir.join(format!("{}.{}.lrc", clean_id, suffix_v3));
-        let cache_file_v2 = cache_dir.join(format!("{}.{}.lrc", clean_id, suffix_v2));
+        let align_tag = if has_prompt_lyrics { ".aligned" } else { "" };
+        let suffix_v4 = if precise {
+            format!("large-v3-turbo-q5{}.v4", align_tag)
+        } else {
+            format!("base-q5{}.v4", align_tag)
+        };
+        let cache_file_v4 = cache_dir.join(format!("{}.{}.lrc", clean_id, suffix_v4));
 
-        let cached_content = fs::read_to_string(&cache_file_v3).or_else(|_| fs::read_to_string(&cache_file_v2));
-        if let Ok(content) = cached_content {
+        if let Ok(content) = fs::read_to_string(&cache_file_v4) {
             let content = Self::clean_whisper_lrc(&content);
             let plain = Self::whisper_lyrics_result(content, precise);
             let plain_text = plain.get("plainLyrics").and_then(Value::as_str).unwrap_or_default();
-            if !Self::whisper_output_is_low_quality(plain_text, Path::new(""), true) {
+            if !Self::whisper_output_is_low_quality(plain_text, Path::new(""), precise) {
                 return Ok(plain);
             }
         }
+        if !has_prompt_lyrics {
+            let suffix_v3 = if precise { "large-v3-turbo-q5.v3" } else { "v3" };
+            let cache_file_v3 = cache_dir.join(format!("{}.{}.lrc", clean_id, suffix_v3));
+            if let Ok(content) = fs::read_to_string(&cache_file_v3) {
+                let content = Self::clean_whisper_lrc(&content);
+                // Reuse legacy v3 cache only if it actually contains word timestamps
+                if content.contains('<') && !Self::whisper_output_is_low_quality(&content, Path::new(""), precise) {
+                    return Ok(Self::whisper_lyrics_result(content, precise));
+                }
+            }
+        }
+
         if !is_transcription_stream_url(stream_url) {
             return Err("Недопустимый адрес аудиопотока".to_string());
         }
 
-        let whisper_exe = Self::find_whisper(precise).ok_or_else(|| "Движок Whisper не найден (положите whisper-cli.exe в папку whisper)".to_string())?;
+        let whisper_candidates = Self::find_whisper_candidates();
+        if whisper_candidates.is_empty() {
+            return Err("Движок Whisper не найден (положите whisper-cli.exe в папку whisper)".to_string());
+        }
         let ffmpeg_exe = Self::find_ffmpeg().ok_or_else(|| "FFmpeg не найден для аудио-конвертации".to_string())?;
 
         let temp_dir = tempfile::Builder::new().prefix("onyx-whisper-").tempdir()
@@ -1764,8 +1975,11 @@ impl SoundCloudClient {
         let temp_wav = temp_dir.path().join("audio.wav");
         let temp_out_base = temp_dir.path().join("lyrics");
         let temp_lrc = temp_out_base.with_extension("lrc");
+        let temp_json = temp_out_base.with_extension("json");
 
-        // 2. Convert stream into 16kHz mono WAV using ffmpeg with vocal optimization filter
+        // 1. Prepare vocal-focused 16kHz mono WAV using ffmpeg:
+        //    stereotools attenuates wide-panned stereo instruments while preserving center lead vocal,
+        //    highpass/lowpass strips sub-bass 808s and high-hat sizzle, dynaudnorm balances verse/hook loudness.
         let mut ff_cmd = tokio::process::Command::new(&ffmpeg_exe);
         ff_cmd.kill_on_drop(true).args([
             "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
@@ -1776,20 +1990,16 @@ impl SoundCloudClient {
         if precise {
             ff_cmd.arg("-xerror");
         } else {
-            ff_cmd.args(["-t", "360"]);
+            ff_cmd.args(["-t", "420"]);
         }
-        // Vocal optimization:
-        // highpass=f=120: cut off deep 808 sub-bass, kick punch rumble
-        // lowpass=f=7500: cut off cymbal/hi-hat sizzle and extreme high frequencies
-        // acompressor: normalize dynamics so quiet verses and loud hooks are balanced
         ff_cmd.args([
-            "-af", "highpass=f=120,lowpass=f=7500,acompressor=threshold=-18dB:ratio=3:attack=5:release=50",
+            "-af", "stereotools=mlev=1.0:slev=0.35,highpass=f=130,lowpass=f=7000,dynaudnorm=f=150:g=15",
             "-vn", "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le"
         ]).arg(&temp_wav);
         #[cfg(windows)]
-        ff_cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        ff_cmd.creation_flags(0x08000000 | 0x00004000); // CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS
 
-        let audio_timeout = if precise { 180 } else { 35 };
+        let audio_timeout = if precise { 180 } else { 45 };
         let ff_status = tokio::time::timeout(std::time::Duration::from_secs(audio_timeout), ff_cmd.status()).await
             .map_err(|_| format!("Таймаут скачивания аудио для распознавания ({} сек)", audio_timeout))?
             .map_err(|e| format!("Ошибка запуска ffmpeg: {}", e))?;
@@ -1798,176 +2008,605 @@ impl SoundCloudClient {
             return Err("Не удалось подготовить аудиофайл для Whisper".to_string());
         }
 
-        let model_path = if precise {
-            self.ensure_whisper_model_named(PRECISE_WHISPER_MODEL).await?
-        } else {
-            self.ensure_whisper_model().await?
-        };
-
-        // Construct bilingual / context prompt
-        let prompt_arg: Option<String> = {
-            if let Some(p) = prompt.filter(|p| !p.trim().is_empty()) {
-                let snippet: String = p.trim().chars().take(350).collect();
-                Some(snippet)
-            } else {
-                let t = title.unwrap_or("").trim();
-                let a = artist.unwrap_or("").trim();
-                if !t.is_empty() || !a.is_empty() {
-                    let mut s = String::new();
-                    if !a.is_empty() && !t.is_empty() {
-                        s.push_str(&format!("{}: {}. ", a, t));
-                    } else if !t.is_empty() {
-                        s.push_str(&format!("{}. ", t));
-                    } else if !a.is_empty() {
-                        s.push_str(&format!("{}. ", a));
-                    }
-                    s.push_str("Текст песни, lyrics, song.");
-                    Some(s)
+        let (model_path, vad_model_path) = tokio::join!(
+            async {
+                if precise {
+                    self.ensure_whisper_model_named(PRECISE_WHISPER_MODEL).await
                 } else {
-                    None
+                    self.ensure_whisper_model().await
                 }
-            }
-        };
+            },
+            self.ensure_silero_vad_model()
+        );
+        let model_path = model_path?;
 
-        // 3. Run the installed model first and emit JSON confidence data too.
-        let temp_json = temp_out_base.with_extension("json");
-        let run_whisper = |model: &Path, output_base: &Path| {
-            let mut cmd = tokio::process::Command::new(&whisper_exe);
+        let (lang_arg, prompt_arg) = Self::infer_whisper_language_and_prompt(title, artist, prompt);
+        let threads_arg = std::thread::available_parallelism()
+            .map(|n| n.get().clamp(2, 6))
+            .unwrap_or(4)
+            .to_string();
+
+        let run_whisper_attempt = |exe: &Path, model: &Path, output_base: &Path, use_vad: bool, use_dtw: bool| {
+            let mut cmd = tokio::process::Command::new(exe);
             cmd.kill_on_drop(true)
                 .arg("-m").arg(model)
                 .arg("-f").arg(&temp_wav)
                 .args([
                     "-olrc", "-ojf",
-                    "-l", "auto",
-                    "-t", "4",
+                    "-l", lang_arg,
+                    "-t", &threads_arg,
                     "-np",
                     "-sns",
                     "-sow",
-                    "-ml", "48",
-                    "--no-speech-thold", "0.65"
+                    "-mc", "64",
+                    "-et", "2.2",
+                    "-lpt", "-0.8",
+                    "--no-speech-thold", "0.65",
                 ])
                 .arg("-of").arg(output_base);
             if let Some(ref p) = prompt_arg {
                 cmd.arg("--prompt").arg(p);
             }
-            if precise {
-                cmd.args(["-nfa", "-dtw", "large.v3.turbo"]);
+            if use_vad {
+                if let Some(ref vad_path) = vad_model_path {
+                    cmd.arg("--vad")
+                        .arg("-vm").arg(vad_path)
+                        .args(["-vt", "0.45", "-vspd", "200", "-vsd", "350", "-vp", "120", "-vo", "0.10"]);
+                }
+            }
+            if use_dtw {
+                if let Some(dtw) = Self::dtw_preset_for_model(model) {
+                    cmd.args(["-nfa", "-dtw", dtw]);
+                }
             }
             #[cfg(windows)]
-            cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+            cmd.creation_flags(0x08000000 | 0x00004000); // CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS
             cmd
         };
 
-        let whisper_timeout = if precise { 900 } else { 120 };
-        let first_status = tokio::time::timeout(std::time::Duration::from_secs(whisper_timeout), run_whisper(&model_path, &temp_out_base).status()).await
-            .map_err(|_| format!("Таймаут распознавания Whisper ({} сек)", whisper_timeout))?
-            .map_err(|e| format!("Ошибка запуска Whisper: {}", e))?;
+        let whisper_timeout = if precise { 900 } else { 180 };
+        let mut active_json = temp_json.clone();
+        let mut active_lrc = temp_lrc.clone();
+        let mut succeeded = false;
 
-        let first_has_output = first_status.success() && temp_lrc.exists();
-        if precise && !first_has_output {
-            return Err("Whisper large-v3-turbo не смог завершить распознавание".to_string());
+        for exe in &whisper_candidates {
+            let use_vad = vad_model_path.is_some() && Self::whisper_supports_vad(exe).await;
+            let status_res = tokio::time::timeout(
+                std::time::Duration::from_secs(whisper_timeout),
+                run_whisper_attempt(exe, &model_path, &temp_out_base, use_vad, true).status(),
+            ).await;
+
+            if let Ok(Ok(status)) = status_res {
+                if status.success() && (temp_json.exists() || temp_lrc.exists()) {
+                    succeeded = true;
+                    break;
+                }
+            }
+            // Retry without DTW/VAD on the same binary only if it failed immediately, or fall through to CPU binary
+            if exe.to_string_lossy().to_lowercase().contains("cuda") {
+                continue;
+            }
         }
 
-        let first_lrc = if first_has_output {
-            fs::read_to_string(&temp_lrc).map_err(|e| format!("Не удалось прочесть результат Whisper: {}", e))?
-        } else {
-            String::new()
-        };
-        let first_is_weak = !first_has_output || Self::whisper_output_is_low_quality(&first_lrc, &temp_json, precise);
-        let mut raw_lrc = first_lrc;
+        if !succeeded {
+            return Err("Whisper не смог завершить распознавание".to_string());
+        }
 
-        // If the fast model produced little or low-confidence text, retry once with small.
-        if first_is_weak && !precise && !model_path.ends_with("ggml-small.bin") {
-            let small_model = self.ensure_whisper_model_named("small").await?;
-            let small_base = temp_dir.path().join("lyrics-small");
-            let small_lrc = small_base.with_extension("lrc");
-            let small_json = small_base.with_extension("json");
-            let small_status = tokio::time::timeout(std::time::Duration::from_secs(300), run_whisper(&small_model, &small_base).status()).await
-                .map_err(|_| "Таймаут повторного распознавания Whisper на модели small (300 сек)".to_string())?
-                .map_err(|e| format!("Ошибка запуска Whisper small: {}", e))?;
-            if !small_status.success() || !small_lrc.exists() {
-                return Err("Whisper не смог распознать текст даже на более точной модели small".to_string());
+        // Build cleaned words + natural phrase LRC from JSON (fixing missing DTW & -ml 48 orphan splits)
+        let mut words = Self::extract_whisper_words(&active_json);
+        let mut built_lrc = Self::build_phrase_lrc_from_words(&words);
+
+        // Fallback to raw .lrc if JSON produced nothing
+        if built_lrc.is_empty() && active_lrc.exists() {
+            if let Ok(raw) = fs::read_to_string(&active_lrc) {
+                built_lrc = Self::clean_whisper_lrc(&raw);
             }
-            raw_lrc = fs::read_to_string(&small_lrc).map_err(|e| format!("Не удалось прочесть повторный результат Whisper: {}", e))?;
-            if Self::whisper_output_is_low_quality(&raw_lrc, &small_json, false) {
-                return Err("Whisper распознал слишком мало разборчивого текста. Результат не сохранён; попробуйте найти готовый текст или другой аудиомикс.".to_string());
+        }
+
+        // If fast base/tiny model yielded too little and small isn't already active (and user didn't pass official lyrics),
+        // only retry on small if small is ALREADY locally installed (avoid surprise 180+ MB download!).
+        let low_quality = Self::whisper_output_is_low_quality(&built_lrc, &active_json, precise);
+        if low_quality && !precise && !model_path.to_string_lossy().contains("small") {
+            let cfg_dir = self.config_path.parent();
+            let local_small = Self::model_search_paths("ggml-small-q5_1.bin", cfg_dir)
+                .into_iter()
+                .chain(Self::model_search_paths("ggml-small.bin", cfg_dir))
+                .find(|p| p.is_file());
+            if let Some(small_model) = local_small {
+                let small_base = temp_dir.path().join("lyrics-small");
+                let small_json = small_base.with_extension("json");
+                let small_lrc = small_base.with_extension("lrc");
+                for exe in &whisper_candidates {
+                    let use_vad = vad_model_path.is_some() && Self::whisper_supports_vad(exe).await;
+                    if let Ok(Ok(st)) = tokio::time::timeout(
+                        std::time::Duration::from_secs(300),
+                        run_whisper_attempt(exe, &small_model, &small_base, use_vad, true).status(),
+                    ).await {
+                        if st.success() && (small_json.exists() || small_lrc.exists()) {
+                            active_json = small_json;
+                            active_lrc = small_lrc;
+                            words = Self::extract_whisper_words(&active_json);
+                            built_lrc = Self::build_phrase_lrc_from_words(&words);
+                            if built_lrc.is_empty() && active_lrc.exists() {
+                                if let Ok(raw) = fs::read_to_string(&active_lrc) {
+                                    built_lrc = Self::clean_whisper_lrc(&raw);
+                                }
+                            }
+                            break;
+                        }
+                    }
+                }
             }
-        } else if first_is_weak {
+        }
+
+        if Self::whisper_output_is_low_quality(&built_lrc, &active_json, false) {
             return Err("Whisper распознал слишком мало разборчивого текста. Результат не сохранён.".to_string());
         }
 
-        let clean_lrc = Self::clean_whisper_lrc(&raw_lrc);
-
-        if Self::whisper_output_is_low_quality(&clean_lrc, Path::new(""), false) {
-            return Err("В треке не обнаружено разборчивого текста".to_string());
-        }
-
-        let lrc = if let Some(ref plain_text) = prompt.filter(|p| p.trim().len() > 30) {
-            if let Some(aligned) = Self::align_plain_lyrics_to_timestamps(plain_text, &clean_lrc) {
-                aligned
-            } else if precise {
-                Self::whisper_word_lrc(&temp_json).unwrap_or(clean_lrc)
+        let final_lrc = if let Some(plain_text) = prompt.map(str::trim).filter(|p| p.chars().count() >= 20) {
+            if !words.is_empty() {
+                Self::align_official_lyrics_to_words(plain_text, &words)
+                    .or_else(|| Self::align_plain_lyrics_to_timestamps(plain_text, &built_lrc))
+                    .unwrap_or(built_lrc)
             } else {
-                clean_lrc
+                Self::align_plain_lyrics_to_timestamps(plain_text, &built_lrc).unwrap_or(built_lrc)
             }
-        } else if precise {
-            Self::whisper_word_lrc(&temp_json).unwrap_or(clean_lrc)
         } else {
-            clean_lrc
+            built_lrc
         };
+
         if let Ok(mut staged) = tempfile::NamedTempFile::new_in(&cache_dir) {
-            if std::io::Write::write_all(&mut staged, lrc.as_bytes()).is_ok() {
-                let _ = staged.persist(&cache_file_v3);
+            if std::io::Write::write_all(&mut staged, final_lrc.as_bytes()).is_ok() {
+                let _ = staged.persist(&cache_file_v4);
             }
         }
-        Ok(Self::whisper_lyrics_result(lrc, precise))
+        Ok(Self::whisper_lyrics_result(final_lrc, precise))
     }
 
     fn whisper_timestamp(ticks: u64) -> String {
         format!("{:02}:{:02}.{:02}", ticks / 6000, ticks / 100 % 60, ticks % 100)
     }
 
-    fn whisper_word_lrc(json_path: &Path) -> Option<String> {
-        let data: Value = serde_json::from_slice(&fs::read(json_path).ok()?).ok()?;
-        let mut lines = Vec::new();
-        for segment in data.get("transcription")?.as_array()? {
-            let text = segment.get("text")?.as_str()?.trim();
-            if !Self::whisper_has_lyric_words(text) { continue; }
-            let offsets = segment.get("offsets")?;
-            let from = offsets.get("from")?.as_u64()? / 10;
-            let to = offsets.get("to")?.as_u64()? / 10;
-            let mut reconstructed = String::new();
-            let mut starts = Vec::new();
-            let mut word_boundary = true;
-            for token in segment.get("tokens").and_then(Value::as_array).into_iter().flatten() {
-                let Some(text) = token.get("text").and_then(Value::as_str) else { continue; };
-                if text.starts_with("[_") && text.ends_with(']') { continue; }
-                let time = token.get("t_dtw").and_then(Value::as_u64).filter(|tick| (from..=to).contains(tick));
-                for ch in text.chars() {
-                    if word_boundary && !ch.is_whitespace() {
-                        starts.push(time);
+    fn extract_whisper_words(json_path: &Path) -> Vec<(String, u64, u64, f64)> {
+        #[derive(Clone)]
+        struct RawWord {
+            text: String,
+            start_cs: Option<u64>,
+            end_cs: Option<u64>,
+            seg_from_cs: u64,
+            seg_to_cs: u64,
+            prob: f64,
+        }
+
+        let Ok(bytes) = fs::read(json_path) else { return Vec::new(); };
+        let Ok(data) = serde_json::from_slice::<Value>(&bytes) else { return Vec::new(); };
+        let Some(segments) = data.get("transcription").and_then(Value::as_array) else {
+            return Vec::new();
+        };
+
+        let mut raw_words: Vec<RawWord> = Vec::new();
+        let mut prev_norm_line = String::new();
+        let mut repeat_run = 0usize;
+
+        for segment in segments {
+            let Some(seg_text) = segment.get("text").and_then(Value::as_str) else { continue; };
+            let trimmed = seg_text.trim();
+            if !Self::whisper_has_lyric_words(trimmed) {
+                continue;
+            }
+            let Some(offsets) = segment.get("offsets") else { continue; };
+            let seg_from_cs = offsets.get("from").and_then(Value::as_u64).unwrap_or(0) / 10;
+            let seg_to_cs = (offsets.get("to").and_then(Value::as_u64).unwrap_or(seg_from_cs * 10) / 10).max(seg_from_cs);
+
+            let tokens = segment.get("tokens").and_then(Value::as_array);
+            let mut seg_probs = Vec::new();
+            let mut seg_words: Vec<RawWord> = Vec::new();
+
+            if let Some(tokens) = tokens {
+                for token in tokens {
+                    let Some(tok_text) = token.get("text").and_then(Value::as_str) else { continue; };
+                    if tok_text.starts_with("[_") && tok_text.ends_with(']') {
+                        continue;
                     }
-                    word_boundary = ch.is_whitespace();
-                    reconstructed.push(ch);
+                    let prob = token.get("p").and_then(Value::as_f64).unwrap_or(0.5);
+                    seg_probs.push(prob);
+
+                    let tok_dtw = token.get("t_dtw").and_then(Value::as_i64)
+                        .filter(|&t| t >= 0)
+                        .map(|t| t as u64)
+                        .filter(|&t| t >= seg_from_cs.saturating_sub(35) && t <= seg_to_cs + 35);
+                    let tok_from = token.get("offsets")
+                        .and_then(|o| o.get("from"))
+                        .and_then(Value::as_u64)
+                        .map(|ms| ms / 10);
+                    let tok_to = token.get("offsets")
+                        .and_then(|o| o.get("to"))
+                        .and_then(Value::as_u64)
+                        .map(|ms| ms / 10);
+
+                    let start_cand = tok_dtw.or(tok_from).map(|t| t.clamp(seg_from_cs, seg_to_cs));
+                    let end_cand = tok_to.map(|t| t.clamp(seg_from_cs, seg_to_cs));
+
+                    let starts_new = tok_text.chars().next().is_some_and(char::is_whitespace) || seg_words.is_empty();
+                    let piece = tok_text.trim();
+                    if piece.is_empty() {
+                        continue;
+                    }
+                    if starts_new {
+                        seg_words.push(RawWord {
+                            text: piece.to_string(),
+                            start_cs: start_cand,
+                            end_cs: end_cand,
+                            seg_from_cs,
+                            seg_to_cs,
+                            prob,
+                        });
+                    } else if let Some(last) = seg_words.last_mut() {
+                        last.text.push_str(piece);
+                        if last.start_cs.is_none() {
+                            last.start_cs = start_cand;
+                        }
+                        if end_cand.is_some() {
+                            last.end_cs = end_cand;
+                        }
+                        last.prob = (last.prob + prob) * 0.5;
+                    }
                 }
             }
-            let times = starts.into_iter().collect::<Option<Vec<_>>>();
-            let timed = times.filter(|times| !times.is_empty() && times.windows(2).all(|pair| pair[0] <= pair[1])
-                && reconstructed.split_whitespace().eq(text.split_whitespace()));
-            if let Some(times) = timed {
-                let mut line = format!("[{}]", Self::whisper_timestamp(times[0]));
-                let has_end = times.last().is_some_and(|last| *last < to);
-                for (index, (word, time)) in text.split_whitespace().zip(times).enumerate() {
-                    if index > 0 { line.push(' '); }
-                    line.push_str(&format!("<{}>{}", Self::whisper_timestamp(time), word));
+
+            if seg_words.is_empty() {
+                for w in trimmed.split_whitespace() {
+                    seg_words.push(RawWord {
+                        text: w.to_string(),
+                        start_cs: None,
+                        end_cs: None,
+                        seg_from_cs,
+                        seg_to_cs,
+                        prob: 0.5,
+                    });
                 }
-                if has_end { line.push_str(&format!("<{}>", Self::whisper_timestamp(to))); }
-                lines.push(line);
+            }
+
+            let mean_prob = if seg_probs.is_empty() {
+                0.5
             } else {
-                lines.push(format!("[{}]{}", Self::whisper_timestamp(from), text));
+                seg_probs.iter().sum::<f64>() / seg_probs.len() as f64
+            };
+            let norm_line = Self::normalize_lyric_line_key(trimmed);
+            if norm_line == prev_norm_line {
+                repeat_run += 1;
+            } else {
+                prev_norm_line = norm_line;
+                repeat_run = 1;
+            }
+            // Drop low-confidence hallucinated repetition loops without discarding the rest of the track
+            if (mean_prob < 0.08 && repeat_run >= 2) || repeat_run >= 6 {
+                continue;
+            }
+
+            // Fill missing timestamps inside the segment smoothly
+            let count = seg_words.len();
+            let span = seg_to_cs.saturating_sub(seg_from_cs);
+            for (idx, w) in seg_words.iter_mut().enumerate() {
+                if w.start_cs.is_none() {
+                    let interp = seg_from_cs + (span * idx as u64) / (count.max(1) as u64);
+                    w.start_cs = Some(interp);
+                }
+            }
+            // Ensure monotonic non-decreasing starts inside segment
+            for idx in 1..count {
+                let prev = seg_words[idx - 1].start_cs.unwrap_or(seg_from_cs);
+                if let Some(cur) = seg_words[idx].start_cs.as_mut() {
+                    if *cur < prev {
+                        *cur = prev;
+                    }
+                }
+            }
+            for idx in 0..count {
+                let s = seg_words[idx].start_cs.unwrap_or(seg_from_cs);
+                let next_s = seg_words.get(idx + 1).and_then(|nw| nw.start_cs).unwrap_or(seg_to_cs);
+                let e = seg_words[idx].end_cs.unwrap_or(next_s).max(s).min(seg_to_cs.max(s));
+                seg_words[idx].end_cs = Some(e);
+            }
+
+            raw_words.extend(seg_words);
+        }
+
+        let mut out: Vec<(String, u64, u64, f64)> = Vec::with_capacity(raw_words.len());
+        let mut cursor = 0_u64;
+        for w in raw_words {
+            if !w.text.chars().any(char::is_alphanumeric) && !out.is_empty() {
+                if let Some(last) = out.last_mut() {
+                    let (ref mut prev_text, _, ref mut prev_end, _) = *last;
+                    prev_text.push_str(&w.text);
+                    *prev_end = (*prev_end).max(w.end_cs.unwrap_or(w.seg_to_cs));
+                    continue;
+                }
+            }
+            let start = w.start_cs.unwrap_or(w.seg_from_cs).max(cursor);
+            let end = w.end_cs.unwrap_or(start).max(start);
+            cursor = start;
+            out.push((w.text, start, end, w.prob));
+        }
+        out
+    }
+
+    fn build_phrase_lrc_from_words(words: &[(String, u64, u64, f64)]) -> String {
+        if words.is_empty() {
+            return String::new();
+        }
+        let mut lines: Vec<Vec<(String, u64, u64)>> = Vec::new();
+        let mut current: Vec<(String, u64, u64)> = Vec::new();
+        let mut current_chars = 0usize;
+
+        for (idx, (text, start, end, _)) in words.iter().enumerate() {
+            if !current.is_empty() {
+                let (_, _, prev_end) = current[current.len() - 1];
+                let prev_text = &current[current.len() - 1].0;
+                let gap = start.saturating_sub(prev_end);
+                let ends_sentence = prev_text.ends_with(['.', '!', '?', '…']);
+                let ends_clause = prev_text.ends_with([',', ';', ':']);
+                let next_word_len = words.get(idx + 1).map(|w| w.0.chars().count()).unwrap_or(0);
+                let next_gap = words.get(idx + 1).map(|w| w.1.saturating_sub(*end)).unwrap_or(999);
+                let is_orphan_tail = next_gap >= 40 && text.chars().count() <= 10 && next_word_len == 0;
+
+                let should_break = gap >= 45
+                    || (ends_sentence && current_chars >= 12)
+                    || (ends_clause && current_chars >= 26)
+                    || (current_chars + 1 + text.chars().count() > 50 && current_chars >= 20 && !is_orphan_tail && !(next_gap >= 40 && text.chars().count() <= 8));
+
+                if should_break {
+                    lines.push(std::mem::take(&mut current));
+                    current_chars = 0;
+                }
+            }
+            current_chars += if current.is_empty() { 0 } else { 1 } + text.chars().count();
+            current.push((text.clone(), *start, *end));
+        }
+        if !current.is_empty() {
+            lines.push(current);
+        }
+
+        let mut out_lines = Vec::with_capacity(lines.len());
+        for line in lines {
+            let line_plain = line.iter().map(|(w, _, _)| w.as_str()).collect::<Vec<_>>().join(" ");
+            if !Self::whisper_has_lyric_words(&line_plain) {
+                continue;
+            }
+            let start_cs = line[0].1;
+            let end_cs = line.last().map(|w| w.2).unwrap_or(start_cs);
+            let mut formatted = format!("[{}]", Self::whisper_timestamp(start_cs));
+            for (idx, (word, w_start, _)) in line.iter().enumerate() {
+                if idx > 0 {
+                    formatted.push(' ');
+                }
+                formatted.push_str(&format!("<{}>{}", Self::whisper_timestamp(*w_start), word));
+            }
+            if end_cs > line.last().map(|w| w.1).unwrap_or(0) {
+                formatted.push_str(&format!("<{}>", Self::whisper_timestamp(end_cs)));
+            }
+            out_lines.push(formatted);
+        }
+        out_lines.join("\n")
+    }
+
+    fn word_similarity(a: &str, b: &str) -> f32 {
+        if a.is_empty() || b.is_empty() {
+            return 0.0;
+        }
+        if a == b {
+            return 1.0;
+        }
+        let ac: Vec<char> = a.chars().collect();
+        let bc: Vec<char> = b.chars().collect();
+        if ac.len() <= 2 || bc.len() <= 2 {
+            return if ac[0] == bc[0] && (ac.len() == 1 || bc.len() == 1 || ac.last() == bc.last()) { 0.55 } else { 0.0 };
+        }
+        let a_bigrams: Vec<(char, char)> = ac.windows(2).map(|w| (w[0], w[1])).collect();
+        let mut b_bigrams: Vec<(char, char)> = bc.windows(2).map(|w| (w[0], w[1])).collect();
+        let total = a_bigrams.len() + b_bigrams.len();
+        let mut matches = 0usize;
+        for bg in &a_bigrams {
+            if let Some(pos) = b_bigrams.iter().position(|x| x == bg) {
+                matches += 1;
+                b_bigrams.swap_remove(pos);
             }
         }
-        (!lines.is_empty()).then(|| lines.join("\n"))
+        let dice = (2.0 * matches as f32) / (total as f32);
+        let prefix_bonus = if ac[0] == bc[0] { 0.08 } else { 0.0 };
+        (dice + prefix_bonus).min(0.95)
+    }
+
+    fn align_official_lyrics_to_words(plain_lyrics: &str, whisper_words: &[(String, u64, u64, f64)]) -> Option<String> {
+        let official_lines: Vec<&str> = plain_lyrics.lines()
+            .map(str::trim)
+            .filter(|l| {
+                if l.is_empty() { return false; }
+                if l.starts_with('[') && l.ends_with(']') { return false; }
+                if l.starts_with('(') && l.ends_with(')') && l.to_lowercase().contains("instrumental") { return false; }
+                l.chars().any(char::is_alphanumeric)
+            })
+            .collect();
+        if official_lines.is_empty() || whisper_words.is_empty() {
+            return None;
+        }
+
+        let norm = |s: &str| -> String {
+            s.to_lowercase()
+                .chars()
+                .filter(|c| c.is_alphanumeric())
+                .map(|c| if c == 'ё' { 'е' } else { c })
+                .collect()
+        };
+
+        struct OffWord {
+            line_idx: usize,
+            raw: String,
+            norm: String,
+        }
+        let mut off_words = Vec::new();
+        for (line_idx, line) in official_lines.iter().enumerate() {
+            for token in line.split_whitespace() {
+                let n = norm(token);
+                if !n.is_empty() {
+                    off_words.push(OffWord { line_idx, raw: token.to_string(), norm: n });
+                }
+            }
+        }
+        let wh_norm: Vec<String> = whisper_words.iter().map(|(w, _, _, _)| norm(w)).collect();
+        let n = off_words.len();
+        let m = wh_norm.len();
+        if n == 0 || m == 0 || n > 2500 || m > 2500 {
+            return None;
+        }
+
+        // Global DP alignment (Needleman-Wunsch) between official words and Whisper words
+        let cols = m + 1;
+        let mut dp = vec![0.0_f32; (n + 1) * cols];
+        let mut trace = vec![0_u8; (n + 1) * cols]; // 1 = diag, 2 = up (skip off), 3 = left (skip wh)
+        for i in 1..=n {
+            dp[i * cols] = dp[(i - 1) * cols] - 0.35;
+            trace[i * cols] = 2;
+        }
+        for j in 1..=m {
+            dp[j] = dp[j - 1] - 0.25;
+            trace[j] = 3;
+        }
+
+        for i in 1..=n {
+            let ow = &off_words[i - 1].norm;
+            let row = i * cols;
+            let prev_row = (i - 1) * cols;
+            for j in 1..=m {
+                let sim = Self::word_similarity(ow, &wh_norm[j - 1]);
+                let diag_score = dp[prev_row + j - 1] + if sim >= 0.50 { sim * 2.0 } else { -0.9 };
+                let up_score = dp[prev_row + j] - 0.35;
+                let left_score = dp[row + j - 1] - 0.25;
+
+                if diag_score >= up_score && diag_score >= left_score {
+                    dp[row + j] = diag_score;
+                    trace[row + j] = 1;
+                } else if up_score >= left_score {
+                    dp[row + j] = up_score;
+                    trace[row + j] = 2;
+                } else {
+                    dp[row + j] = left_score;
+                    trace[row + j] = 3;
+                }
+            }
+        }
+
+        let mut matched: Vec<Option<(u64, u64)>> = vec![None; n];
+        let mut anchor_count = 0usize;
+        let mut i = n;
+        let mut j = m;
+        while i > 0 || j > 0 {
+            match trace[i * cols + j] {
+                1 if i > 0 && j > 0 => {
+                    let sim = Self::word_similarity(&off_words[i - 1].norm, &wh_norm[j - 1]);
+                    if sim >= 0.52 {
+                        let (_, ws, we, _) = whisper_words[j - 1];
+                        matched[i - 1] = Some((ws, we));
+                        anchor_count += 1;
+                    }
+                    i -= 1;
+                    j -= 1;
+                }
+                2 if i > 0 => { i -= 1; }
+                _ if j > 0 => { j -= 1; }
+                _ => break,
+            }
+        }
+
+        if anchor_count < 4.min(n) || anchor_count * 5 < n {
+            return None;
+        }
+
+        // Interpolate missing word timestamps between anchor points proportionally to word length
+        let first_anchor_idx = matched.iter().position(|x| x.is_some())?;
+        let last_anchor_idx = matched.iter().rposition(|x| x.is_some())?;
+        let mut word_times: Vec<(u64, u64)> = vec![(0, 0); n];
+
+        let first_t = matched[first_anchor_idx].unwrap().0;
+        for k in 0..first_anchor_idx {
+            let offset = ((first_anchor_idx - k) as u64) * 28;
+            let s = first_t.saturating_sub(offset);
+            word_times[k] = (s, s + 22);
+        }
+
+        let mut prev_anchor = first_anchor_idx;
+        for idx in (first_anchor_idx + 1)..=last_anchor_idx {
+            if let Some((cur_s, cur_e)) = matched[idx] {
+                let (prev_s, prev_e) = matched[prev_anchor].unwrap();
+                word_times[prev_anchor] = (prev_s, prev_e);
+                let gap_count = idx - prev_anchor;
+                if gap_count > 1 {
+                    let start_span = prev_e.max(prev_s + 10);
+                    let end_span = cur_s.max(start_span);
+                    let total_chars: usize = (prev_anchor + 1..idx).map(|k| off_words[k].raw.chars().count().max(1)).sum();
+                    let mut acc = 0usize;
+                    for k in (prev_anchor + 1)..idx {
+                        let w_len = off_words[k].raw.chars().count().max(1);
+                        let s = start_span + ((end_span - start_span) * acc as u64) / (total_chars.max(1) as u64);
+                        acc += w_len;
+                        let e = start_span + ((end_span - start_span) * acc as u64) / (total_chars.max(1) as u64);
+                        word_times[k] = (s, e.max(s));
+                    }
+                }
+                word_times[idx] = (cur_s, cur_e);
+                prev_anchor = idx;
+            }
+        }
+        word_times[last_anchor_idx] = matched[last_anchor_idx].unwrap();
+        let last_end = word_times[last_anchor_idx].1;
+        for k in (last_anchor_idx + 1)..n {
+            let step = ((k - last_anchor_idx) as u64) * 28;
+            word_times[k] = (last_end + step, last_end + step + 22);
+        }
+
+        // Enforce strict monotonicity
+        let mut cursor = 0_u64;
+        for (s, e) in &mut word_times {
+            *s = (*s).max(cursor);
+            *e = (*e).max(*s);
+            cursor = *s;
+        }
+
+        // Reassemble official lines with word-level <mm:ss.cc> tags
+        let mut per_line: Vec<Vec<(String, u64, u64)>> = vec![Vec::new(); official_lines.len()];
+        for (idx, ow) in off_words.into_iter().enumerate() {
+            let (s, e) = word_times[idx];
+            per_line[ow.line_idx].push((ow.raw, s, e));
+        }
+
+        let mut out_lines = Vec::new();
+        for (line_idx, raw_line) in official_lines.iter().enumerate() {
+            let line_words = &per_line[line_idx];
+            if line_words.is_empty() {
+                continue;
+            }
+            let start_cs = line_words[0].1;
+            let end_cs = line_words.last().map(|w| w.2).unwrap_or(start_cs);
+            let mut formatted = format!("[{}]", Self::whisper_timestamp(start_cs));
+            // Keep punctuation-only tokens from raw_line if any, otherwise emit aligned words
+            if line_words.len() == raw_line.split_whitespace().count() {
+                for (idx, (token, ( _, ws, _ ))) in raw_line.split_whitespace().zip(line_words.iter()).enumerate() {
+                    if idx > 0 { formatted.push(' '); }
+                    formatted.push_str(&format!("<{}>{}", Self::whisper_timestamp(*ws), token));
+                }
+            } else {
+                for (idx, (w, ws, _)) in line_words.iter().enumerate() {
+                    if idx > 0 { formatted.push(' '); }
+                    formatted.push_str(&format!("<{}>{}", Self::whisper_timestamp(*ws), w));
+                }
+            }
+            if end_cs > line_words.last().map(|w| w.1).unwrap_or(0) {
+                formatted.push_str(&format!("<{}>", Self::whisper_timestamp(end_cs)));
+            }
+            out_lines.push(formatted);
+        }
+
+        (!out_lines.is_empty()).then(|| out_lines.join("\n"))
     }
 
     fn align_plain_lyrics_to_timestamps(plain_lyrics: &str, whisper_lrc: &str) -> Option<String> {
@@ -1985,16 +2624,15 @@ impl SoundCloudClient {
             return None;
         }
 
-        let mut whisper_segments: Vec<(&str, &str, u64)> = Vec::new();
+        let mut whisper_segments: Vec<(&str, String, u64)> = Vec::new();
         for line in whisper_lrc.lines() {
             let line = line.trim();
-            if let Some((tag, text)) = line.split_once(']') {
+            if let Some((tag, _)) = line.split_once(']') {
                 let tag = tag.trim_start_matches('[');
                 if let Some((min_str, sec_str)) = tag.split_once(':') {
                     if let (Ok(min), Ok(sec)) = (min_str.parse::<u64>(), sec_str.parse::<f64>()) {
                         let ms = min * 60_000 + (sec * 1000.0) as u64;
-                        let text = text.trim();
-                        let clean_text = text.split('<').next().unwrap_or(text).trim();
+                        let clean_text = Self::whisper_line_text(line).trim().to_string();
                         if !clean_text.is_empty() {
                             whisper_segments.push((tag, clean_text, ms));
                         }
@@ -2033,10 +2671,10 @@ impl SoundCloudClient {
 
         for (off_idx, off_w) in official_words.iter().enumerate() {
             if off_w.is_empty() { continue; }
-            let mut best_score = 0.28;
+            let mut best_score = 0.25;
             let mut best_idx = None;
 
-            let max_search = (last_whisper_idx + 8).min(whisper_segments.len());
+            let max_search = (last_whisper_idx + 12).min(whisper_segments.len());
             for w_idx in last_whisper_idx..max_search {
                 let score = word_overlap(off_w, &whisper_words[w_idx]);
                 if score > best_score {
@@ -2114,7 +2752,7 @@ impl SoundCloudClient {
             "plainLyrics": plain,
             "isAi": true,
             "whisperPrecise": precise,
-            "whisperRevision": precise.then_some(3)
+            "whisperRevision": 4
         })
     }
 
@@ -2548,77 +3186,57 @@ impl SoundCloudClient {
     }
 
     pub fn find_yt_dlp() -> std::path::PathBuf {
-
-
-
-        if let Ok(exe) = std::env::current_exe() {
-
-
-
-            if let Some(dir) = exe.parent() {
-
-
-
-                let cand = dir.join("yt-dlp.exe");
-
-
-
-                if cand.exists() {
-
-
-
-                    return cand;
-
-
-
+        #[cfg(windows)]
+        {
+            if let Ok(exe) = std::env::current_exe() {
+                if let Some(dir) = exe.parent() {
+                    let cand = dir.join("yt-dlp.exe");
+                    if cand.exists() {
+                        return cand;
+                    }
                 }
-
-
-
             }
-
-
-
+            let cand_f = std::path::PathBuf::from(r"f:\Soundcloud\yt-dlp.exe");
+            if cand_f.exists() {
+                return cand_f;
+            }
+            let cand_wg = std::path::PathBuf::from(r"C:\Users\games\AppData\Local\Microsoft\WinGet\Packages\yt-dlp.yt-dlp_Microsoft.Winget.Source_8wekyb3d8bbwe\yt-dlp.exe");
+            if cand_wg.exists() {
+                return cand_wg;
+            }
         }
-
-
-
-        let cand_f = std::path::PathBuf::from(r"f:\Soundcloud\yt-dlp.exe");
-
-
-
-        if cand_f.exists() {
-
-
-
-            return cand_f;
-
-
-
+        #[cfg(not(windows))]
+        {
+            if let Ok(exe) = std::env::current_exe() {
+                if let Some(dir) = exe.parent() {
+                    let cand = dir.join("yt-dlp");
+                    if cand.is_file() {
+                        return cand;
+                    }
+                }
+            }
+            if let Ok(home) = std::env::var("HOME") {
+                let cand = PathBuf::from(home).join(".local").join("bin").join("yt-dlp");
+                if cand.is_file() {
+                    return cand;
+                }
+            }
+            if let Some(path_var) = std::env::var_os("PATH") {
+                for dir in std::env::split_paths(&path_var) {
+                    let cand = dir.join("yt-dlp");
+                    if cand.is_file() {
+                        return cand;
+                    }
+                }
+            }
+            for dir in &["/usr/local/bin", "/usr/bin"] {
+                let cand = Path::new(dir).join("yt-dlp");
+                if cand.is_file() {
+                    return cand;
+                }
+            }
         }
-
-
-
-        let cand_wg = std::path::PathBuf::from(r"C:\Users\games\AppData\Local\Microsoft\WinGet\Packages\yt-dlp.yt-dlp_Microsoft.Winget.Source_8wekyb3d8bbwe\yt-dlp.exe");
-
-
-
-        if cand_wg.exists() {
-
-
-
-            return cand_wg;
-
-
-
-        }
-
-
-
         std::path::PathBuf::from("yt-dlp")
-
-
-
     }
 
 
@@ -2626,6 +3244,280 @@ impl SoundCloudClient {
 
 
 
+
+    fn yt_http_client() -> &'static reqwest::Client {
+        YT_HTTP_CLIENT.get_or_init(|| {
+            reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(10))
+                .build()
+                .unwrap_or_else(|_| reqwest::Client::new())
+        })
+    }
+
+    fn parse_clock_duration_sec(text: &str) -> f64 {
+        let parts: Vec<f64> = text
+            .trim()
+            .split(':')
+            .filter_map(|p| p.trim().parse::<f64>().ok())
+            .collect();
+        match parts.as_slice() {
+            [m, s] => m * 60.0 + s,
+            [h, m, s] => h * 3600.0 + m * 60.0 + s,
+            _ => 0.0,
+        }
+    }
+
+    async fn fetch_yt_visitor_data(http: &reqwest::Client, video_id: &str, force_refresh: bool) -> Option<String> {
+        let cache = YT_VISITOR_CACHE
+            .get_or_init(|| std::sync::Mutex::new((String::new(), std::time::Instant::now() - std::time::Duration::from_secs(3600))));
+        if !force_refresh {
+            if let Ok(guard) = cache.lock() {
+                if !guard.0.is_empty() && guard.1.elapsed() < std::time::Duration::from_secs(1800) {
+                    return Some(guard.0.clone());
+                }
+            }
+        }
+        let watch_url = format!("https://www.youtube.com/watch?v={}", video_id);
+        let res = http
+            .get(&watch_url)
+            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
+            .header("Accept-Language", "en-US,en;q=0.9")
+            .send()
+            .await
+            .ok()?;
+        if !res.status().is_success() {
+            return None;
+        }
+        let html = res.text().await.ok()?;
+        let marker = "\"visitorData\":\"";
+        let start = html.find(marker)? + marker.len();
+        let rest = &html[start..];
+        let end = rest.find('"')?;
+        let vd = rest[..end].trim().to_string();
+        if vd.is_empty() {
+            return None;
+        }
+        if let Ok(mut guard) = cache.lock() {
+            *guard = (vd.clone(), std::time::Instant::now());
+        }
+        Some(vd)
+    }
+
+    fn pick_innertube_audio_url(streaming: Option<&Value>, allow_progressive_mp4: bool) -> Option<String> {
+        let mut best: Option<(i32, u64, String)> = None;
+        for arr_key in ["adaptiveFormats", "formats"] {
+            let Some(arr) = streaming.and_then(|s| s.get(arr_key)).and_then(|v| v.as_array()) else {
+                continue;
+            };
+            for fmt in arr {
+                let Some(url) = fmt.get("url").and_then(|v| v.as_str()).filter(|u| u.starts_with("http")) else {
+                    continue;
+                };
+                let mime = fmt.get("mimeType").and_then(|v| v.as_str()).unwrap_or("");
+                let is_audio = mime.starts_with("audio/");
+                let is_prog_mp4 = allow_progressive_mp4 && arr_key == "formats" && mime.starts_with("video/mp4");
+                if !is_audio && !is_prog_mp4 {
+                    continue;
+                }
+                let rank = if mime.contains("audio/mp4") {
+                    0
+                } else if is_audio {
+                    1
+                } else {
+                    2
+                };
+                let bitrate = fmt.get("bitrate").and_then(|v| v.as_u64()).unwrap_or(0);
+                let better = match &best {
+                    None => true,
+                    Some((best_rank, best_br, _)) => {
+                        (rank, std::cmp::Reverse(bitrate)) < (*best_rank, std::cmp::Reverse(*best_br))
+                    }
+                };
+                if better {
+                    best = Some((rank, bitrate, url.to_string()));
+                }
+            }
+        }
+        best.map(|(_, _, url)| url)
+    }
+
+    async fn request_innertube_player(
+        http: &reqwest::Client,
+        video_id: &str,
+        cname: &str,
+        cver: &str,
+        ua: &str,
+        extra: &Value,
+        visitor_data: Option<&str>,
+    ) -> Option<Value> {
+        let mut client_obj = serde_json::json!({
+            "clientName": cname,
+            "clientVersion": cver,
+            "hl": "en",
+            "gl": "US"
+        });
+        if let (Some(dst), Some(src)) = (client_obj.as_object_mut(), extra.as_object()) {
+            for (k, v) in src {
+                dst.insert(k.clone(), v.clone());
+            }
+        }
+        let payload = serde_json::json!({
+            "videoId": video_id,
+            "context": { "client": client_obj },
+            "contentCheckOk": true,
+            "racyCheckOk": true
+        });
+        let mut req = http
+            .post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+            .header("Content-Type", "application/json")
+            .header("User-Agent", ua)
+            .json(&payload);
+        if let Some(vd) = visitor_data {
+            req = req.header("X-Goog-Visitor-Id", vd);
+        }
+        let res = req.send().await.ok()?;
+        if !res.status().is_success() {
+            return None;
+        }
+        res.json::<Value>().await.ok()
+    }
+
+    async fn fetch_innertube_audio_url(http: &reqwest::Client, video_id: &str) -> Option<String> {
+        // VISIONOS returns PoToken-free audio/mp4 (itag 140) that accepts non-Range & full-length playback.
+        const VISIONOS_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
+        let visionos_extra = serde_json::json!({
+            "deviceMake": "Apple",
+            "deviceModel": "RealityDevice17,1",
+            "osName": "visionOS",
+            "osVersion": "26.5.23O471",
+            "userAgent": VISIONOS_UA
+        });
+        if let Some(data) = Self::request_innertube_player(
+            http, video_id, "VISIONOS", "1.02", VISIONOS_UA, &visionos_extra, None
+        ).await {
+            if let Some(url) = Self::pick_innertube_audio_url(data.get("streamingData"), false) {
+                return Some(url);
+            }
+        }
+
+        let clients = [
+            (
+                "ANDROID",
+                "20.10.38",
+                "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip",
+                serde_json::json!({ "androidSdkVersion": 34, "osName": "Android", "osVersion": "14" }),
+            ),
+            (
+                "IOS",
+                "20.10.4",
+                "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+                serde_json::json!({ "deviceMake": "Apple", "deviceModel": "iPhone16,2", "osName": "iOS", "osVersion": "18.3.2.22D82" }),
+            ),
+        ];
+
+        for refresh in [false, true] {
+            let visitor_data = Self::fetch_yt_visitor_data(http, video_id, refresh).await;
+            for (cname, cver, ua, extra) in &clients {
+                let Some(data) = Self::request_innertube_player(
+                    http, video_id, cname, cver, ua, extra, visitor_data.as_deref()
+                ).await else {
+                    continue;
+                };
+                // On ANDROID/IOS fallback, prefer progressive MP4 (formats) first if available, since adaptiveFormats may 403 past 1MB.
+                let streaming = data.get("streamingData");
+                if let Some(url) = Self::pick_innertube_audio_url(
+                    streaming.and_then(|s| s.get("formats")).map(|f| serde_json::json!({ "formats": f })).as_ref(),
+                    true,
+                ) {
+                    return Some(url);
+                }
+                if let Some(url) = Self::pick_innertube_audio_url(streaming, true) {
+                    return Some(url);
+                }
+            }
+            if refresh {
+                break;
+            }
+        }
+        None
+    }
+
+    async fn search_youtube_web(http: &reqwest::Client, query: &str) -> Vec<(String, String, String, f64)> {
+        let payload = serde_json::json!({
+            "context": {
+                "client": {
+                    "clientName": "WEB",
+                    "clientVersion": "2.20250101.00.00",
+                    "hl": "en",
+                    "gl": "US"
+                }
+            },
+            "query": query,
+            "params": "EgIQAQ%3D%3D"
+        });
+        let Ok(res) = http
+            .post("https://www.youtube.com/youtubei/v1/search?prettyPrint=false")
+            .header("Content-Type", "application/json")
+            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
+            .json(&payload)
+            .send()
+            .await
+        else {
+            return Vec::new();
+        };
+        let Ok(data) = res.json::<Value>().await else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        let sections = data
+            .get("contents")
+            .and_then(|c| c.get("twoColumnSearchResultsRenderer"))
+            .and_then(|r| r.get("primaryContents"))
+            .and_then(|p| p.get("sectionListRenderer"))
+            .and_then(|s| s.get("contents"))
+            .and_then(|a| a.as_array())
+            .cloned()
+            .unwrap_or_default();
+        for sec in sections {
+            let Some(items) = sec
+                .get("itemSectionRenderer")
+                .and_then(|r| r.get("contents"))
+                .and_then(|a| a.as_array())
+            else {
+                continue;
+            };
+            for item in items.iter().take(12) {
+                let Some(vr) = item.get("videoRenderer") else {
+                    continue;
+                };
+                let Some(vid) = vr.get("videoId").and_then(|v| v.as_str()).filter(|s| s.len() == 11) else {
+                    continue;
+                };
+                let title = vr
+                    .get("title")
+                    .and_then(|t| t.get("runs"))
+                    .and_then(|r| r.as_array())
+                    .map(|runs| runs.iter().filter_map(|r| r.get("text").and_then(|v| v.as_str())).collect::<String>())
+                    .unwrap_or_default();
+                let owner = vr
+                    .get("ownerText")
+                    .and_then(|t| t.get("runs"))
+                    .and_then(|r| r.as_array())
+                    .map(|runs| runs.iter().filter_map(|r| r.get("text").and_then(|v| v.as_str())).collect::<String>())
+                    .unwrap_or_default();
+                let dur_sec = vr
+                    .get("lengthText")
+                    .and_then(|l| l.get("simpleText"))
+                    .and_then(|v| v.as_str())
+                    .map(Self::parse_clock_duration_sec)
+                    .unwrap_or(0.0);
+                if !title.is_empty() {
+                    out.push((vid.to_string(), title, owner, dur_sec));
+                }
+            }
+        }
+        out
+    }
 
     fn score_youtube_candidate(
         lower_orig_artist: &str,
@@ -2635,8 +3527,10 @@ impl SoundCloudClient {
         uploader: &str,
         dur_sec: f64,
     ) -> Option<i32> {
-        const UNWANTED: [&str; 8] = [
-            "live", "cover", "remix", "reaction", "tutorial", "karaoke", "instrumental", "hour",
+        const UNWANTED: [&str; 15] = [
+            "live", "cover", "remix", "reaction", "tutorial", "karaoke",
+            "instrumental", "hour", "slowed", "reverb", "sped up", "speed up",
+            "nightcore", "8d", "loop",
         ];
         let lower_v_title = v_title.to_lowercase();
         let lower_uploader = uploader.to_lowercase();
@@ -2645,13 +3539,31 @@ impl SoundCloudClient {
         } else {
             0.0
         };
-        if target_sec > 0.0 && diff > 8.0 {
+        if target_sec > 0.0 && dur_sec > 0.0 && diff > 8.0 {
             return None;
         }
         if UNWANTED
             .iter()
             .any(|kw| lower_v_title.contains(kw) && !lower_orig_title.contains(kw))
         {
+            return None;
+        }
+
+        let clean_vt = lower_v_title
+            .replace(&format!("{} - ", lower_orig_artist), "")
+            .replace(&format!("{} – ", lower_orig_artist), "")
+            .replace(&format!("{}: ", lower_orig_artist), "")
+            .trim()
+            .to_string();
+
+        let title_tokens: Vec<&str> = lower_orig_title
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| w.chars().count() >= 2)
+            .collect();
+        let title_matched = clean_vt == lower_orig_title
+            || lower_v_title.contains(lower_orig_title)
+            || (!title_tokens.is_empty() && title_tokens.iter().any(|w| lower_v_title.contains(w)));
+        if !lower_orig_title.is_empty() && !title_matched {
             return None;
         }
 
@@ -2664,18 +3576,17 @@ impl SoundCloudClient {
             score += 60;
         }
 
-        let clean_vt = lower_v_title
-            .replace(&format!("{} - ", lower_orig_artist), "")
-            .replace(&format!("{} – ", lower_orig_artist), "")
-            .trim()
-            .to_string();
         if clean_vt == lower_orig_title {
-            score += 50;
+            score += 70;
+        } else if lower_v_title.contains(lower_orig_title) {
+            score += 35;
         }
-        if diff <= 2.0 {
-            score += 30;
-        } else if diff <= 5.0 {
-            score += 15;
+        if target_sec > 0.0 && dur_sec > 0.0 {
+            if diff <= 2.0 {
+                score += 30;
+            } else if diff <= 5.0 {
+                score += 15;
+            }
         }
         Some(score)
     }
@@ -2710,6 +3621,16 @@ impl SoundCloudClient {
             }
         }
 
+        if let Some(resolved) = Self::fetch_innertube_audio_url(Self::yt_http_client(), clean_id).await {
+            if let Ok(mut c) = stream_cache.lock() {
+                c.insert(
+                    clean_id.to_string(),
+                    (resolved.clone(), std::time::Instant::now()),
+                );
+            }
+            return Some(resolved);
+        }
+
         let yt_url = format!("https://www.youtube.com/watch?v={}", clean_id);
         let yt_bin = Self::find_yt_dlp();
 
@@ -2739,6 +3660,36 @@ impl SoundCloudClient {
                         );
                     }
                     return Some(resolved);
+                }
+            }
+        }
+
+        #[cfg(not(windows))]
+        {
+            let mut uvx_cmd = tokio::process::Command::new("uvx");
+            uvx_cmd.args([
+                "--offline",
+                "yt-dlp",
+                "--no-warnings",
+                "--no-playlist",
+                "-g",
+                "-f",
+                "bestaudio[ext=m4a]/140/bestaudio",
+                &yt_url,
+            ]);
+            if let Ok(Ok(out)) = tokio::time::timeout(std::time::Duration::from_secs(14), uvx_cmd.output()).await {
+                if out.status.success() {
+                    let stdout = String::from_utf8_lossy(&out.stdout);
+                    if let Some(url) = stdout.lines().find(|l| l.starts_with("http")) {
+                        let resolved = url.trim().to_string();
+                        if let Ok(mut c) = stream_cache.lock() {
+                            c.insert(
+                                clean_id.to_string(),
+                                (resolved.clone(), std::time::Instant::now()),
+                            );
+                        }
+                        return Some(resolved);
+                    }
                 }
             }
         }
@@ -2789,28 +3740,47 @@ impl SoundCloudClient {
         let mut best_id: Option<String> = None;
         let mut best_score: i32 = -1;
 
-        // Fast path (~200-350ms): search via YouTube Music Innertube HTTP API instead of spawning yt-dlp.
-        let ytm_hits = crate::multi_providers::MultiProviders::search_youtube_music(
-            &self.http,
-            &search_text,
-        )
-        .await;
-        for hit in ytm_hits {
-            let Some(vid_id) = hit.id.as_str().map(str::trim).filter(|s| s.len() == 11) else {
-                continue;
-            };
-            let dur_sec = hit.duration_ms as f64 / 1000.0;
+        // 1. Fast path (~200-350ms): YouTube Web Innertube search returns exact channel & duration.
+        for (vid_id, v_title, owner, dur_sec) in Self::search_youtube_web(&self.http, &search_text).await {
             if let Some(score) = Self::score_youtube_candidate(
                 &lower_orig_artist,
                 &lower_orig_title,
                 target_sec,
-                &hit.title,
-                &hit.artist,
+                &v_title,
+                &owner,
                 dur_sec,
             ) {
                 if score > best_score {
                     best_score = score;
-                    best_id = Some(vid_id.to_string());
+                    best_id = Some(vid_id);
+                }
+            }
+        }
+
+        // 2. Secondary fast path: YouTube Music Innertube HTTP API.
+        if best_id.is_none() {
+            let ytm_hits = crate::multi_providers::MultiProviders::search_youtube_music(
+                &self.http,
+                &search_text,
+            )
+            .await;
+            for hit in ytm_hits {
+                let Some(vid_id) = hit.id.as_str().map(str::trim).filter(|s| s.len() == 11) else {
+                    continue;
+                };
+                let dur_sec = hit.duration_ms as f64 / 1000.0;
+                if let Some(score) = Self::score_youtube_candidate(
+                    &lower_orig_artist,
+                    &lower_orig_title,
+                    target_sec,
+                    &hit.title,
+                    &hit.artist,
+                    dur_sec,
+                ) {
+                    if score > best_score {
+                        best_score = score;
+                        best_id = Some(vid_id.to_string());
+                    }
                 }
             }
         }
@@ -3107,7 +4077,7 @@ impl SoundCloudClient {
 
 
 
-                if let Some(audio_url) = self.resolve_official_youtube_stream(artist, title, 0).await {
+                if let Some(audio_url) = self.resolve_official_youtube_stream(artist, title, _opt_duration.unwrap_or(0)).await {
 
 
 
@@ -3159,7 +4129,7 @@ impl SoundCloudClient {
 
 
 
-                if let Some(audio_url) = self.resolve_official_youtube_stream(artist, title, 0).await {
+                if let Some(audio_url) = self.resolve_official_youtube_stream(artist, title, _opt_duration.unwrap_or(0)).await {
 
 
 
@@ -5489,7 +6459,7 @@ fn is_transcription_stream_url(raw: &str) -> bool {
 }
 
 fn default_whisper_precise() -> bool {
-    true
+    false
 }
 
 fn lyrics_identity_matches(expected: &str, actual: &str) -> bool {
@@ -5500,12 +6470,77 @@ fn lyrics_identity_matches(expected: &str, actual: &str) -> bool {
 }
 
 #[cfg(test)]
-#[test]
-fn lyrics_identity_requires_the_same_nonempty_name() {
-    assert!(lyrics_identity_matches("AC/DC", "ac dc"));
-    assert!(!lyrics_identity_matches("After Dark", "After Dark (Live)"));
-    assert!(!lyrics_identity_matches("After", "After Dark"));
-    assert!(!lyrics_identity_matches("", ""));
+mod whisper_tests {
+    use super::*;
+
+    #[test]
+    fn lyrics_identity_requires_the_same_nonempty_name() {
+        assert!(lyrics_identity_matches("AC/DC", "ac dc"));
+        assert!(!lyrics_identity_matches("After Dark", "After Dark (Live)"));
+        assert!(!lyrics_identity_matches("After", "After Dark"));
+        assert!(!lyrics_identity_matches("", ""));
+    }
+
+    #[test]
+    fn whisper_precise_defaults_to_lightweight_mode() {
+        assert!(!default_whisper_precise());
+    }
+
+    #[test]
+    fn whisper_language_prompt_avoids_russian_bias_on_english_tracks() {
+        let (lang, prompt) = SoundCloudClient::infer_whisper_language_and_prompt(
+            Some("Heart So Pure"),
+            Some("Sematary"),
+            None,
+        );
+        assert_eq!(lang, "auto");
+        assert!(prompt.is_none());
+
+        let (ru_lang, _) = SoundCloudClient::infer_whisper_language_and_prompt(
+            Some("Тёмный лес"),
+            Some("Артист"),
+            None,
+        );
+        assert_eq!(ru_lang, "ru");
+    }
+
+    #[test]
+    fn phrase_builder_splits_on_pauses_and_preserves_word_tags() {
+        let words = vec![
+            ("This".to_string(), 212, 230, 0.9),
+            ("is".to_string(), 230, 266, 0.9),
+            ("home".to_string(), 266, 300, 0.9),
+            ("Next".to_string(), 400, 420, 0.9),
+            ("line".to_string(), 420, 460, 0.9),
+        ];
+        let lrc = SoundCloudClient::build_phrase_lrc_from_words(&words);
+        let lines: Vec<&str> = lrc.lines().collect();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].contains("[00:02.12]<00:02.12>This <00:02.30>is <00:02.66>home<00:03.00>"));
+        assert!(lines[1].contains("[00:04.00]<00:04.00>Next <00:04.20>line<00:04.60>"));
+    }
+
+    #[test]
+    fn word_alignment_keeps_official_text_with_whisper_timestamps() {
+        let official = "[Verse 1]\nТвоя улыбка это оргазм в квадрате\nВсё хорошо";
+        let whisper = vec![
+            ("Твоя".to_string(), 464, 520, 0.9),
+            ("улыбка".to_string(), 520, 598, 0.9),
+            ("это".to_string(), 598, 646, 0.9),
+            ("оргазм".to_string(), 646, 694, 0.9),
+            ("в".to_string(), 694, 710, 0.8),
+            ("ходе".to_string(), 710, 740, 0.3),
+            ("ради".to_string(), 740, 780, 0.3),
+            ("Все".to_string(), 900, 950, 0.9),
+            ("хорошо".to_string(), 950, 1020, 0.9),
+        ];
+        let aligned = SoundCloudClient::align_official_lyrics_to_words(official, &whisper).unwrap();
+        assert!(!aligned.contains("[Verse 1]"));
+        assert!(aligned.contains("в") && aligned.contains("квадрате"));
+        assert!(aligned.contains("Всё"));
+        assert!(aligned.contains("<00:04.64>Твоя"));
+        assert!(aligned.contains("<00:09.00>Всё"));
+    }
 }
 
 fn urlencoding_simple(s: &str) -> String {

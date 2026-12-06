@@ -65,7 +65,7 @@ impl MultiProviders {
                 let flex_cols = item_r.get("flexColumns").and_then(|fc| fc.as_array());
                 let mut title = String::new();
                 let mut artist = String::from("YouTube Music");
-                let mut duration = String::from("3:00");
+                let mut duration = String::new();
 
                 if let Some(cols) = flex_cols {
                     if let Some(col0) = cols.first() {
@@ -84,16 +84,31 @@ impl MultiProviders {
                             .and_then(|r| r.get("text"))
                             .and_then(|t| t.get("runs"))
                             .and_then(|rn| rn.as_array()) {
-                            if let Some(first_run) = runs.first().and_then(|r| r.get("text")).and_then(|t| t.as_str()) {
-                                if !first_run.is_empty() {
-                                    artist = first_run.to_string();
+                            let mut found_artist = false;
+                            for run in runs {
+                                let Some(txt) = run.get("text").and_then(|t| t.as_str()).map(str::trim) else {
+                                    continue;
+                                };
+                                if txt.is_empty() || txt == "•" || txt == "," || txt == "&" {
+                                    continue;
                                 }
-                            }
-                            for run in runs.iter().skip(1) {
-                                if let Some(txt) = run.get("text").and_then(|t| t.as_str()) {
-                                    if txt.contains(':') && txt.len() <= 6 {
-                                        duration = txt.to_string();
-                                    }
+                                let lower = txt.to_lowercase();
+                                if matches!(
+                                    lower.as_str(),
+                                    "композиция" | "песня" | "трек" | "видео" | "выпуск"
+                                    | "альбом" | "сингл" | "ep" | "плейлист" | "исполнитель"
+                                    | "song" | "video" | "track" | "single" | "episode"
+                                    | "podcast" | "album" | "playlist" | "artist"
+                                ) {
+                                    continue;
+                                }
+                                if txt.contains(':') && txt.len() <= 8 && txt.chars().all(|c| c.is_ascii_digit() || c == ':') {
+                                    duration = txt.to_string();
+                                    continue;
+                                }
+                                if !found_artist {
+                                    artist = txt.to_string();
+                                    found_artist = true;
                                 }
                             }
                         }
@@ -133,10 +148,13 @@ impl MultiProviders {
                 }
 
                 if !title.is_empty() && !video_id.is_empty() {
-                    let mut duration_ms = 180_000;
-                    if let Some((m, s)) = duration.split_once(':') {
-                        if let (Ok(mins), Ok(secs)) = (m.parse::<u64>(), s.parse::<u64>()) {
-                            duration_ms = (mins * 60 + secs) * 1000;
+                    let mut duration_ms = 0u64;
+                    if !duration.is_empty() {
+                        let parts: Vec<u64> = duration.split(':').filter_map(|p| p.trim().parse::<u64>().ok()).collect();
+                        if parts.len() == 2 {
+                            duration_ms = (parts[0] * 60 + parts[1]) * 1000;
+                        } else if parts.len() == 3 {
+                            duration_ms = (parts[0] * 3600 + parts[1] * 60 + parts[2]) * 1000;
                         }
                     }
 
@@ -144,7 +162,7 @@ impl MultiProviders {
                         id: Value::String(video_id.clone()),
                         title,
                         artist,
-                        duration,
+                        duration: if duration.is_empty() { String::from("0:00") } else { duration },
                         duration_ms,
                         cover: if cover.is_empty() { format!("https://i.ytimg.com/vi/{}/hqdefault.jpg", video_id) } else { cover },
                         liked: false,
