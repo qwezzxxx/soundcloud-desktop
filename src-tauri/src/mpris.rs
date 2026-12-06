@@ -81,7 +81,14 @@ impl MprisManager {
 
                 tokio::task::spawn_local(player.run());
 
-                while let Some(msg) = rx.recv().await {
+                let mut last_meta_key: Option<(String, String, String, i64)> = None;
+                let mut last_status: Option<PlaybackStatus> = None;
+
+                while let Some(mut msg) = rx.recv().await {
+                    // Coalesce burst updates so rapid track changes do not emit stale D-Bus frames.
+                    while let Ok(newer) = rx.try_recv() {
+                        msg = newer;
+                    }
                     match msg {
                         MprisUpdate::Playback {
                             title,
@@ -90,28 +97,42 @@ impl MprisManager {
                             is_playing,
                             duration_secs,
                         } => {
-                            let mut meta = Metadata::builder()
-                                .title(title)
-                                .artist([artist])
-                                .build();
-                            if cover.starts_with("http://") || cover.starts_with("https://") {
-                                meta.set_art_url(Some(cover));
+                            let dur_ms = if duration_secs.is_finite() && duration_secs > 0.0 {
+                                (duration_secs * 1000.0) as i64
+                            } else {
+                                0
+                            };
+                            let meta_key = (title.clone(), artist.clone(), cover.clone(), dur_ms);
+                            if last_meta_key.as_ref() != Some(&meta_key) {
+                                let mut meta = Metadata::builder()
+                                    .title(title)
+                                    .artist([artist])
+                                    .build();
+                                if cover.starts_with("http://") || cover.starts_with("https://") {
+                                    meta.set_art_url(Some(cover));
+                                }
+                                if dur_ms > 0 {
+                                    meta.set_length(Some(Time::from_millis(dur_ms)));
+                                }
+                                let _ = player.set_metadata(meta).await;
+                                last_meta_key = Some(meta_key);
                             }
-                            if duration_secs.is_finite() && duration_secs > 0.0 {
-                                meta.set_length(Some(Time::from_millis(
-                                    (duration_secs * 1000.0) as i64,
-                                )));
-                            }
-                            let _ = player.set_metadata(meta).await;
                             let status = if is_playing {
                                 PlaybackStatus::Playing
                             } else {
                                 PlaybackStatus::Paused
                             };
-                            let _ = player.set_playback_status(status).await;
+                            if last_status != Some(status) {
+                                let _ = player.set_playback_status(status).await;
+                                last_status = Some(status);
+                            }
                         }
                         MprisUpdate::Stopped => {
-                            let _ = player.set_playback_status(PlaybackStatus::Stopped).await;
+                            if last_status != Some(PlaybackStatus::Stopped) {
+                                let _ = player.set_playback_status(PlaybackStatus::Stopped).await;
+                                last_status = Some(PlaybackStatus::Stopped);
+                            }
+                            last_meta_key = None;
                         }
                     }
                 }

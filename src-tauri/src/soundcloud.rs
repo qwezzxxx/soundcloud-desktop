@@ -539,9 +539,16 @@ static YT_STREAM_URL_CACHE: std::sync::OnceLock<
     std::sync::Mutex<std::collections::HashMap<String, (String, std::time::Instant)>>,
 > = std::sync::OnceLock::new();
 
+static YT_VISITOR_CACHE: std::sync::OnceLock<
+    std::sync::Mutex<(String, std::time::Instant)>,
+> = std::sync::OnceLock::new();
+
+static YT_HTTP_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+
 pub struct SoundCloudClient {
     http: reqwest::Client,
     config_path: PathBuf,
+    config_cache: std::sync::RwLock<Option<AppConfig>>,
     like_rate_limited_until: std::sync::Mutex<Option<std::time::Instant>>,
     likes_revision: std::sync::Mutex<u64>,
     like_requests: tokio::sync::Mutex<()>,
@@ -603,6 +610,7 @@ impl SoundCloudClient {
         Self {
             http,
             config_path: config_path.as_ref().to_path_buf(),
+            config_cache: std::sync::RwLock::new(None),
             like_rate_limited_until: std::sync::Mutex::new(None),
             likes_revision: std::sync::Mutex::new(0),
             like_requests: tokio::sync::Mutex::new(()),
@@ -664,33 +672,19 @@ impl SoundCloudClient {
     }
 
     pub fn load_config(&self) -> AppConfig {
-
-
-
-        if let Ok(content) = fs::read_to_string(&self.config_path) {
-
-
-
-            if let Ok(cfg) = serde_json::from_str::<AppConfig>(&content) {
-
-
-
-                return cfg;
-
-
-
+        if let Ok(guard) = self.config_cache.read() {
+            if let Some(ref cached) = *guard {
+                return cached.clone();
             }
-
-
-
         }
-
-
-
-        AppConfig::default()
-
-
-
+        let loaded = fs::read_to_string(&self.config_path)
+            .ok()
+            .and_then(|content| serde_json::from_str::<AppConfig>(&content).ok())
+            .unwrap_or_default();
+        if let Ok(mut guard) = self.config_cache.write() {
+            *guard = Some(loaded.clone());
+        }
+        loaded
     }
 
 
@@ -737,11 +731,25 @@ impl SoundCloudClient {
     }
 
     fn write_config_file(&self, cfg: &AppConfig) -> Result<(), String> {
-        let directory = self.config_path.parent().filter(|path| !path.as_os_str().is_empty()).unwrap_or(Path::new("."));
-        let mut staged = tempfile::NamedTempFile::new_in(directory).map_err(|e| e.to_string())?;
-        serde_json::to_writer_pretty(staged.as_file_mut(), cfg).map_err(|e| e.to_string())?;
-        staged.as_file().sync_all().map_err(|e| e.to_string())?;
+        use std::io::{BufWriter, Write};
+        let directory = self
+            .config_path
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let mut staged = tempfile::Builder::new()
+            .prefix(".onyx-config-")
+            .tempfile_in(directory)
+            .map_err(|e| e.to_string())?;
+        {
+            let mut writer = BufWriter::new(staged.as_file_mut());
+            serde_json::to_writer(&mut writer, cfg).map_err(|e| e.to_string())?;
+            writer.flush().map_err(|e| e.to_string())?;
+        }
         staged.persist(&self.config_path).map_err(|e| e.error.to_string())?;
+        if let Ok(mut guard) = self.config_cache.write() {
+            *guard = Some(cfg.clone());
+        }
         Ok(())
     }
 
@@ -1450,35 +1458,77 @@ impl SoundCloudClient {
             }
         };
 
-        // 1. Prefer CUDA binary first if present (fast even for compact models on NVIDIA GPUs)
-        let cuda_rel = Path::new("whisper").join("cuda").join("whisper-cli.exe");
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(dir) = exe.parent() {
-                push_unique(dir.join(&cuda_rel));
+        #[cfg(windows)]
+        {
+            // 1. Prefer CUDA binary first if present (fast even for compact models on NVIDIA GPUs)
+            let cuda_rel = Path::new("whisper").join("cuda").join("whisper-cli.exe");
+            if let Ok(exe) = std::env::current_exe() {
+                if let Some(dir) = exe.parent() {
+                    push_unique(dir.join(&cuda_rel));
+                }
             }
-        }
-        push_unique(Path::new(r"F:\Soundcloud").join(&cuda_rel));
-        if let Ok(appdata) = std::env::var("APPDATA") {
-            push_unique(PathBuf::from(appdata).join("com.onyx.player").join(&cuda_rel));
-        }
+            push_unique(Path::new(r"F:\Soundcloud").join(&cuda_rel));
+            if let Ok(appdata) = std::env::var("APPDATA") {
+                push_unique(PathBuf::from(appdata).join("com.onyx.player").join(&cuda_rel));
+            }
 
-        // 2. CPU fallbacks
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(dir) = exe.parent() {
+            // 2. CPU fallbacks
+            if let Ok(exe) = std::env::current_exe() {
+                if let Some(dir) = exe.parent() {
+                    for name in &["whisper-cli.exe", "whisper.exe"] {
+                        push_unique(dir.join(name));
+                        push_unique(dir.join("whisper").join(name));
+                    }
+                }
+            }
+            for name in &["whisper-cli.exe", "whisper.exe"] {
+                push_unique(PathBuf::from(r"F:\Soundcloud").join(name));
+                push_unique(PathBuf::from(r"F:\Soundcloud\whisper").join(name));
+            }
+            if let Ok(appdata) = std::env::var("APPDATA") {
+                let base = PathBuf::from(appdata).join("com.onyx.player").join("whisper");
                 for name in &["whisper-cli.exe", "whisper.exe"] {
-                    push_unique(dir.join(name));
-                    push_unique(dir.join("whisper").join(name));
+                    push_unique(base.join(name));
                 }
             }
         }
-        for name in &["whisper-cli.exe", "whisper.exe"] {
-            push_unique(PathBuf::from(r"F:\Soundcloud").join(name));
-            push_unique(PathBuf::from(r"F:\Soundcloud\whisper").join(name));
-        }
-        if let Ok(appdata) = std::env::var("APPDATA") {
-            let base = PathBuf::from(appdata).join("com.onyx.player").join("whisper");
-            for name in &["whisper-cli.exe", "whisper.exe"] {
-                push_unique(base.join(name));
+        #[cfg(not(windows))]
+        {
+            const NAMES: [&str; 3] = ["whisper-cli", "whisper", "whisper-cpp"];
+            if let Ok(exe) = std::env::current_exe() {
+                if let Some(dir) = exe.parent() {
+                    for name in &NAMES {
+                        push_unique(dir.join(name));
+                        push_unique(dir.join("whisper").join(name));
+                    }
+                }
+            }
+            if let Ok(xdg_data) = std::env::var("XDG_DATA_HOME") {
+                let base = PathBuf::from(xdg_data).join("onyx").join("whisper");
+                for name in &NAMES {
+                    push_unique(base.join(name));
+                }
+            }
+            if let Ok(home) = std::env::var("HOME") {
+                let home_path = PathBuf::from(&home);
+                for name in &NAMES {
+                    push_unique(home_path.join(".local").join("bin").join(name));
+                    push_unique(home_path.join(".local").join("share").join("onyx").join("whisper").join(name));
+                    push_unique(home_path.join(".config").join("onyx").join("whisper").join(name));
+                    push_unique(home_path.join(".config").join("com.onyx.player").join("whisper").join(name));
+                }
+            }
+            if let Some(path_var) = std::env::var_os("PATH") {
+                for dir in std::env::split_paths(&path_var) {
+                    for name in &NAMES {
+                        push_unique(dir.join(name));
+                    }
+                }
+            }
+            for dir in &["/usr/local/bin", "/usr/bin"] {
+                for name in &NAMES {
+                    push_unique(Path::new(dir).join(name));
+                }
             }
         }
         out
@@ -1490,20 +1540,42 @@ impl SoundCloudClient {
 
     fn model_search_paths(filename: &str, config_dir: Option<&Path>) -> Vec<PathBuf> {
         let mut candidates = Vec::new();
+        let mut push_unique = |p: PathBuf| {
+            if !candidates.contains(&p) {
+                candidates.push(p);
+            }
+        };
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() {
-                candidates.push(dir.join(filename));
-                candidates.push(dir.join("models").join(filename));
-                candidates.push(dir.join("whisper").join(filename));
+                push_unique(dir.join(filename));
+                push_unique(dir.join("models").join(filename));
+                push_unique(dir.join("whisper").join(filename));
             }
         }
-        candidates.push(PathBuf::from(r"F:\Soundcloud\models").join(filename));
-        candidates.push(PathBuf::from(r"F:\Soundcloud").join(filename));
-        if let Ok(appdata) = std::env::var("APPDATA") {
-            candidates.push(PathBuf::from(appdata).join("com.onyx.player").join("models").join(filename));
+        #[cfg(windows)]
+        {
+            push_unique(PathBuf::from(r"F:\Soundcloud\models").join(filename));
+            push_unique(PathBuf::from(r"F:\Soundcloud").join(filename));
+            if let Ok(appdata) = std::env::var("APPDATA") {
+                push_unique(PathBuf::from(appdata).join("com.onyx.player").join("models").join(filename));
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            if let Ok(xdg_data) = std::env::var("XDG_DATA_HOME") {
+                push_unique(PathBuf::from(xdg_data).join("onyx").join("models").join(filename));
+            }
+            if let Ok(home) = std::env::var("HOME") {
+                let home_path = PathBuf::from(home);
+                push_unique(home_path.join(".local").join("share").join("onyx").join("models").join(filename));
+                push_unique(home_path.join(".config").join("onyx").join("models").join(filename));
+                push_unique(home_path.join(".config").join("com.onyx.player").join("models").join(filename));
+            }
+            push_unique(PathBuf::from("/usr/local/share/whisper").join(filename));
+            push_unique(PathBuf::from("/usr/share/whisper").join(filename));
         }
         if let Some(cfg) = config_dir {
-            candidates.push(cfg.join("models").join(filename));
+            push_unique(cfg.join("models").join(filename));
         }
         candidates
     }
@@ -1525,36 +1597,60 @@ impl SoundCloudClient {
     }
 
     pub fn find_ffmpeg() -> Option<PathBuf> {
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(dir) = exe.parent() {
-                let cand = dir.join("ffmpeg.exe");
-                if cand.exists() { return Some(cand); }
-                let cand_sub = dir.join("whisper").join("ffmpeg.exe");
-                if cand_sub.exists() { return Some(cand_sub); }
+        #[cfg(not(windows))]
+        {
+            if let Ok(exe) = std::env::current_exe() {
+                if let Some(dir) = exe.parent() {
+                    let cand = dir.join("ffmpeg");
+                    if cand.is_file() { return Some(cand); }
+                    let cand_sub = dir.join("whisper").join("ffmpeg");
+                    if cand_sub.is_file() { return Some(cand_sub); }
+                }
+            }
+            if let Some(path_var) = std::env::var_os("PATH") {
+                for dir in std::env::split_paths(&path_var) {
+                    let cand = dir.join("ffmpeg");
+                    if cand.is_file() { return Some(cand); }
+                }
+            }
+            for dir in &["/usr/local/bin", "/usr/bin"] {
+                let cand = Path::new(dir).join("ffmpeg");
+                if cand.is_file() { return Some(cand); }
             }
         }
-        let cand_f = PathBuf::from(r"F:\Soundcloud\whisper\ffmpeg.exe");
-        if cand_f.exists() { return Some(cand_f); }
-        let cand_f2 = PathBuf::from(r"F:\Soundcloud\ffmpeg.exe");
-        if cand_f2.exists() { return Some(cand_f2); }
+        #[cfg(windows)]
+        {
+            if let Ok(exe) = std::env::current_exe() {
+                if let Some(dir) = exe.parent() {
+                    let cand = dir.join("ffmpeg.exe");
+                    if cand.exists() { return Some(cand); }
+                    let cand_sub = dir.join("whisper").join("ffmpeg.exe");
+                    if cand_sub.exists() { return Some(cand_sub); }
+                }
+            }
+            let cand_f = PathBuf::from(r"F:\Soundcloud\whisper\ffmpeg.exe");
+            if cand_f.exists() { return Some(cand_f); }
+            let cand_f2 = PathBuf::from(r"F:\Soundcloud\ffmpeg.exe");
+            if cand_f2.exists() { return Some(cand_f2); }
 
-        if let Ok(p) = std::env::var("LOCALAPPDATA") {
-            let win_get = PathBuf::from(p).join("Microsoft").join("WinGet").join("Packages");
-            if win_get.exists() {
-                if let Ok(entries) = std::fs::read_dir(&win_get) {
-                    for entry in entries.flatten() {
-                        let path = entry.path();
-                        if path.is_dir() {
-                            let fname = path.file_name().unwrap_or_default().to_string_lossy().to_string();
-                            if fname.contains("FFmpeg") {
-                                let c1 = path.join("ffmpeg.exe");
-                                if c1.exists() { return Some(c1); }
-                                let c2 = path.join("bin").join("ffmpeg.exe");
-                                if c2.exists() { return Some(c2); }
-                                if let Ok(subs) = std::fs::read_dir(&path) {
-                                    for sub in subs.flatten() {
-                                        let c3 = sub.path().join("bin").join("ffmpeg.exe");
-                                        if c3.exists() { return Some(c3); }
+            if let Ok(p) = std::env::var("LOCALAPPDATA") {
+                let win_get = PathBuf::from(p).join("Microsoft").join("WinGet").join("Packages");
+                if win_get.exists() {
+                    if let Ok(entries) = std::fs::read_dir(&win_get) {
+                        for entry in entries.flatten() {
+                            let path = entry.path();
+                            if path.is_dir() {
+                                let fname = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+                                if fname.contains("FFmpeg") {
+                                    let c1 = path.join("ffmpeg.exe");
+                                    if c1.exists() { return Some(c1); }
+                                    let c2 = path.join("bin").join("ffmpeg.exe");
+                                    if c2.exists() { return Some(c2); }
+                                    if let Ok(subs) = std::fs::read_dir(&path) {
+                                        for sub in subs.flatten() {
+                                            let c3 = sub.path().join("bin").join("ffmpeg.exe");
+                                            if c3.exists() { return Some(c3); }
+                                        }
                                     }
                                 }
                             }
@@ -3090,77 +3186,57 @@ impl SoundCloudClient {
     }
 
     pub fn find_yt_dlp() -> std::path::PathBuf {
-
-
-
-        if let Ok(exe) = std::env::current_exe() {
-
-
-
-            if let Some(dir) = exe.parent() {
-
-
-
-                let cand = dir.join("yt-dlp.exe");
-
-
-
-                if cand.exists() {
-
-
-
-                    return cand;
-
-
-
+        #[cfg(windows)]
+        {
+            if let Ok(exe) = std::env::current_exe() {
+                if let Some(dir) = exe.parent() {
+                    let cand = dir.join("yt-dlp.exe");
+                    if cand.exists() {
+                        return cand;
+                    }
                 }
-
-
-
             }
-
-
-
+            let cand_f = std::path::PathBuf::from(r"f:\Soundcloud\yt-dlp.exe");
+            if cand_f.exists() {
+                return cand_f;
+            }
+            let cand_wg = std::path::PathBuf::from(r"C:\Users\games\AppData\Local\Microsoft\WinGet\Packages\yt-dlp.yt-dlp_Microsoft.Winget.Source_8wekyb3d8bbwe\yt-dlp.exe");
+            if cand_wg.exists() {
+                return cand_wg;
+            }
         }
-
-
-
-        let cand_f = std::path::PathBuf::from(r"f:\Soundcloud\yt-dlp.exe");
-
-
-
-        if cand_f.exists() {
-
-
-
-            return cand_f;
-
-
-
+        #[cfg(not(windows))]
+        {
+            if let Ok(exe) = std::env::current_exe() {
+                if let Some(dir) = exe.parent() {
+                    let cand = dir.join("yt-dlp");
+                    if cand.is_file() {
+                        return cand;
+                    }
+                }
+            }
+            if let Ok(home) = std::env::var("HOME") {
+                let cand = PathBuf::from(home).join(".local").join("bin").join("yt-dlp");
+                if cand.is_file() {
+                    return cand;
+                }
+            }
+            if let Some(path_var) = std::env::var_os("PATH") {
+                for dir in std::env::split_paths(&path_var) {
+                    let cand = dir.join("yt-dlp");
+                    if cand.is_file() {
+                        return cand;
+                    }
+                }
+            }
+            for dir in &["/usr/local/bin", "/usr/bin"] {
+                let cand = Path::new(dir).join("yt-dlp");
+                if cand.is_file() {
+                    return cand;
+                }
+            }
         }
-
-
-
-        let cand_wg = std::path::PathBuf::from(r"C:\Users\games\AppData\Local\Microsoft\WinGet\Packages\yt-dlp.yt-dlp_Microsoft.Winget.Source_8wekyb3d8bbwe\yt-dlp.exe");
-
-
-
-        if cand_wg.exists() {
-
-
-
-            return cand_wg;
-
-
-
-        }
-
-
-
         std::path::PathBuf::from("yt-dlp")
-
-
-
     }
 
 
@@ -3168,6 +3244,280 @@ impl SoundCloudClient {
 
 
 
+
+    fn yt_http_client() -> &'static reqwest::Client {
+        YT_HTTP_CLIENT.get_or_init(|| {
+            reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(10))
+                .build()
+                .unwrap_or_else(|_| reqwest::Client::new())
+        })
+    }
+
+    fn parse_clock_duration_sec(text: &str) -> f64 {
+        let parts: Vec<f64> = text
+            .trim()
+            .split(':')
+            .filter_map(|p| p.trim().parse::<f64>().ok())
+            .collect();
+        match parts.as_slice() {
+            [m, s] => m * 60.0 + s,
+            [h, m, s] => h * 3600.0 + m * 60.0 + s,
+            _ => 0.0,
+        }
+    }
+
+    async fn fetch_yt_visitor_data(http: &reqwest::Client, video_id: &str, force_refresh: bool) -> Option<String> {
+        let cache = YT_VISITOR_CACHE
+            .get_or_init(|| std::sync::Mutex::new((String::new(), std::time::Instant::now() - std::time::Duration::from_secs(3600))));
+        if !force_refresh {
+            if let Ok(guard) = cache.lock() {
+                if !guard.0.is_empty() && guard.1.elapsed() < std::time::Duration::from_secs(1800) {
+                    return Some(guard.0.clone());
+                }
+            }
+        }
+        let watch_url = format!("https://www.youtube.com/watch?v={}", video_id);
+        let res = http
+            .get(&watch_url)
+            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
+            .header("Accept-Language", "en-US,en;q=0.9")
+            .send()
+            .await
+            .ok()?;
+        if !res.status().is_success() {
+            return None;
+        }
+        let html = res.text().await.ok()?;
+        let marker = "\"visitorData\":\"";
+        let start = html.find(marker)? + marker.len();
+        let rest = &html[start..];
+        let end = rest.find('"')?;
+        let vd = rest[..end].trim().to_string();
+        if vd.is_empty() {
+            return None;
+        }
+        if let Ok(mut guard) = cache.lock() {
+            *guard = (vd.clone(), std::time::Instant::now());
+        }
+        Some(vd)
+    }
+
+    fn pick_innertube_audio_url(streaming: Option<&Value>, allow_progressive_mp4: bool) -> Option<String> {
+        let mut best: Option<(i32, u64, String)> = None;
+        for arr_key in ["adaptiveFormats", "formats"] {
+            let Some(arr) = streaming.and_then(|s| s.get(arr_key)).and_then(|v| v.as_array()) else {
+                continue;
+            };
+            for fmt in arr {
+                let Some(url) = fmt.get("url").and_then(|v| v.as_str()).filter(|u| u.starts_with("http")) else {
+                    continue;
+                };
+                let mime = fmt.get("mimeType").and_then(|v| v.as_str()).unwrap_or("");
+                let is_audio = mime.starts_with("audio/");
+                let is_prog_mp4 = allow_progressive_mp4 && arr_key == "formats" && mime.starts_with("video/mp4");
+                if !is_audio && !is_prog_mp4 {
+                    continue;
+                }
+                let rank = if mime.contains("audio/mp4") {
+                    0
+                } else if is_audio {
+                    1
+                } else {
+                    2
+                };
+                let bitrate = fmt.get("bitrate").and_then(|v| v.as_u64()).unwrap_or(0);
+                let better = match &best {
+                    None => true,
+                    Some((best_rank, best_br, _)) => {
+                        (rank, std::cmp::Reverse(bitrate)) < (*best_rank, std::cmp::Reverse(*best_br))
+                    }
+                };
+                if better {
+                    best = Some((rank, bitrate, url.to_string()));
+                }
+            }
+        }
+        best.map(|(_, _, url)| url)
+    }
+
+    async fn request_innertube_player(
+        http: &reqwest::Client,
+        video_id: &str,
+        cname: &str,
+        cver: &str,
+        ua: &str,
+        extra: &Value,
+        visitor_data: Option<&str>,
+    ) -> Option<Value> {
+        let mut client_obj = serde_json::json!({
+            "clientName": cname,
+            "clientVersion": cver,
+            "hl": "en",
+            "gl": "US"
+        });
+        if let (Some(dst), Some(src)) = (client_obj.as_object_mut(), extra.as_object()) {
+            for (k, v) in src {
+                dst.insert(k.clone(), v.clone());
+            }
+        }
+        let payload = serde_json::json!({
+            "videoId": video_id,
+            "context": { "client": client_obj },
+            "contentCheckOk": true,
+            "racyCheckOk": true
+        });
+        let mut req = http
+            .post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+            .header("Content-Type", "application/json")
+            .header("User-Agent", ua)
+            .json(&payload);
+        if let Some(vd) = visitor_data {
+            req = req.header("X-Goog-Visitor-Id", vd);
+        }
+        let res = req.send().await.ok()?;
+        if !res.status().is_success() {
+            return None;
+        }
+        res.json::<Value>().await.ok()
+    }
+
+    async fn fetch_innertube_audio_url(http: &reqwest::Client, video_id: &str) -> Option<String> {
+        // VISIONOS returns PoToken-free audio/mp4 (itag 140) that accepts non-Range & full-length playback.
+        const VISIONOS_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
+        let visionos_extra = serde_json::json!({
+            "deviceMake": "Apple",
+            "deviceModel": "RealityDevice17,1",
+            "osName": "visionOS",
+            "osVersion": "26.5.23O471",
+            "userAgent": VISIONOS_UA
+        });
+        if let Some(data) = Self::request_innertube_player(
+            http, video_id, "VISIONOS", "1.02", VISIONOS_UA, &visionos_extra, None
+        ).await {
+            if let Some(url) = Self::pick_innertube_audio_url(data.get("streamingData"), false) {
+                return Some(url);
+            }
+        }
+
+        let clients = [
+            (
+                "ANDROID",
+                "20.10.38",
+                "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip",
+                serde_json::json!({ "androidSdkVersion": 34, "osName": "Android", "osVersion": "14" }),
+            ),
+            (
+                "IOS",
+                "20.10.4",
+                "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+                serde_json::json!({ "deviceMake": "Apple", "deviceModel": "iPhone16,2", "osName": "iOS", "osVersion": "18.3.2.22D82" }),
+            ),
+        ];
+
+        for refresh in [false, true] {
+            let visitor_data = Self::fetch_yt_visitor_data(http, video_id, refresh).await;
+            for (cname, cver, ua, extra) in &clients {
+                let Some(data) = Self::request_innertube_player(
+                    http, video_id, cname, cver, ua, extra, visitor_data.as_deref()
+                ).await else {
+                    continue;
+                };
+                // On ANDROID/IOS fallback, prefer progressive MP4 (formats) first if available, since adaptiveFormats may 403 past 1MB.
+                let streaming = data.get("streamingData");
+                if let Some(url) = Self::pick_innertube_audio_url(
+                    streaming.and_then(|s| s.get("formats")).map(|f| serde_json::json!({ "formats": f })).as_ref(),
+                    true,
+                ) {
+                    return Some(url);
+                }
+                if let Some(url) = Self::pick_innertube_audio_url(streaming, true) {
+                    return Some(url);
+                }
+            }
+            if refresh {
+                break;
+            }
+        }
+        None
+    }
+
+    async fn search_youtube_web(http: &reqwest::Client, query: &str) -> Vec<(String, String, String, f64)> {
+        let payload = serde_json::json!({
+            "context": {
+                "client": {
+                    "clientName": "WEB",
+                    "clientVersion": "2.20250101.00.00",
+                    "hl": "en",
+                    "gl": "US"
+                }
+            },
+            "query": query,
+            "params": "EgIQAQ%3D%3D"
+        });
+        let Ok(res) = http
+            .post("https://www.youtube.com/youtubei/v1/search?prettyPrint=false")
+            .header("Content-Type", "application/json")
+            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
+            .json(&payload)
+            .send()
+            .await
+        else {
+            return Vec::new();
+        };
+        let Ok(data) = res.json::<Value>().await else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        let sections = data
+            .get("contents")
+            .and_then(|c| c.get("twoColumnSearchResultsRenderer"))
+            .and_then(|r| r.get("primaryContents"))
+            .and_then(|p| p.get("sectionListRenderer"))
+            .and_then(|s| s.get("contents"))
+            .and_then(|a| a.as_array())
+            .cloned()
+            .unwrap_or_default();
+        for sec in sections {
+            let Some(items) = sec
+                .get("itemSectionRenderer")
+                .and_then(|r| r.get("contents"))
+                .and_then(|a| a.as_array())
+            else {
+                continue;
+            };
+            for item in items.iter().take(12) {
+                let Some(vr) = item.get("videoRenderer") else {
+                    continue;
+                };
+                let Some(vid) = vr.get("videoId").and_then(|v| v.as_str()).filter(|s| s.len() == 11) else {
+                    continue;
+                };
+                let title = vr
+                    .get("title")
+                    .and_then(|t| t.get("runs"))
+                    .and_then(|r| r.as_array())
+                    .map(|runs| runs.iter().filter_map(|r| r.get("text").and_then(|v| v.as_str())).collect::<String>())
+                    .unwrap_or_default();
+                let owner = vr
+                    .get("ownerText")
+                    .and_then(|t| t.get("runs"))
+                    .and_then(|r| r.as_array())
+                    .map(|runs| runs.iter().filter_map(|r| r.get("text").and_then(|v| v.as_str())).collect::<String>())
+                    .unwrap_or_default();
+                let dur_sec = vr
+                    .get("lengthText")
+                    .and_then(|l| l.get("simpleText"))
+                    .and_then(|v| v.as_str())
+                    .map(Self::parse_clock_duration_sec)
+                    .unwrap_or(0.0);
+                if !title.is_empty() {
+                    out.push((vid.to_string(), title, owner, dur_sec));
+                }
+            }
+        }
+        out
+    }
 
     fn score_youtube_candidate(
         lower_orig_artist: &str,
@@ -3177,8 +3527,10 @@ impl SoundCloudClient {
         uploader: &str,
         dur_sec: f64,
     ) -> Option<i32> {
-        const UNWANTED: [&str; 8] = [
-            "live", "cover", "remix", "reaction", "tutorial", "karaoke", "instrumental", "hour",
+        const UNWANTED: [&str; 15] = [
+            "live", "cover", "remix", "reaction", "tutorial", "karaoke",
+            "instrumental", "hour", "slowed", "reverb", "sped up", "speed up",
+            "nightcore", "8d", "loop",
         ];
         let lower_v_title = v_title.to_lowercase();
         let lower_uploader = uploader.to_lowercase();
@@ -3187,13 +3539,31 @@ impl SoundCloudClient {
         } else {
             0.0
         };
-        if target_sec > 0.0 && diff > 8.0 {
+        if target_sec > 0.0 && dur_sec > 0.0 && diff > 8.0 {
             return None;
         }
         if UNWANTED
             .iter()
             .any(|kw| lower_v_title.contains(kw) && !lower_orig_title.contains(kw))
         {
+            return None;
+        }
+
+        let clean_vt = lower_v_title
+            .replace(&format!("{} - ", lower_orig_artist), "")
+            .replace(&format!("{} – ", lower_orig_artist), "")
+            .replace(&format!("{}: ", lower_orig_artist), "")
+            .trim()
+            .to_string();
+
+        let title_tokens: Vec<&str> = lower_orig_title
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| w.chars().count() >= 2)
+            .collect();
+        let title_matched = clean_vt == lower_orig_title
+            || lower_v_title.contains(lower_orig_title)
+            || (!title_tokens.is_empty() && title_tokens.iter().any(|w| lower_v_title.contains(w)));
+        if !lower_orig_title.is_empty() && !title_matched {
             return None;
         }
 
@@ -3206,18 +3576,17 @@ impl SoundCloudClient {
             score += 60;
         }
 
-        let clean_vt = lower_v_title
-            .replace(&format!("{} - ", lower_orig_artist), "")
-            .replace(&format!("{} – ", lower_orig_artist), "")
-            .trim()
-            .to_string();
         if clean_vt == lower_orig_title {
-            score += 50;
+            score += 70;
+        } else if lower_v_title.contains(lower_orig_title) {
+            score += 35;
         }
-        if diff <= 2.0 {
-            score += 30;
-        } else if diff <= 5.0 {
-            score += 15;
+        if target_sec > 0.0 && dur_sec > 0.0 {
+            if diff <= 2.0 {
+                score += 30;
+            } else if diff <= 5.0 {
+                score += 15;
+            }
         }
         Some(score)
     }
@@ -3252,6 +3621,16 @@ impl SoundCloudClient {
             }
         }
 
+        if let Some(resolved) = Self::fetch_innertube_audio_url(Self::yt_http_client(), clean_id).await {
+            if let Ok(mut c) = stream_cache.lock() {
+                c.insert(
+                    clean_id.to_string(),
+                    (resolved.clone(), std::time::Instant::now()),
+                );
+            }
+            return Some(resolved);
+        }
+
         let yt_url = format!("https://www.youtube.com/watch?v={}", clean_id);
         let yt_bin = Self::find_yt_dlp();
 
@@ -3281,6 +3660,36 @@ impl SoundCloudClient {
                         );
                     }
                     return Some(resolved);
+                }
+            }
+        }
+
+        #[cfg(not(windows))]
+        {
+            let mut uvx_cmd = tokio::process::Command::new("uvx");
+            uvx_cmd.args([
+                "--offline",
+                "yt-dlp",
+                "--no-warnings",
+                "--no-playlist",
+                "-g",
+                "-f",
+                "bestaudio[ext=m4a]/140/bestaudio",
+                &yt_url,
+            ]);
+            if let Ok(Ok(out)) = tokio::time::timeout(std::time::Duration::from_secs(14), uvx_cmd.output()).await {
+                if out.status.success() {
+                    let stdout = String::from_utf8_lossy(&out.stdout);
+                    if let Some(url) = stdout.lines().find(|l| l.starts_with("http")) {
+                        let resolved = url.trim().to_string();
+                        if let Ok(mut c) = stream_cache.lock() {
+                            c.insert(
+                                clean_id.to_string(),
+                                (resolved.clone(), std::time::Instant::now()),
+                            );
+                        }
+                        return Some(resolved);
+                    }
                 }
             }
         }
@@ -3331,28 +3740,47 @@ impl SoundCloudClient {
         let mut best_id: Option<String> = None;
         let mut best_score: i32 = -1;
 
-        // Fast path (~200-350ms): search via YouTube Music Innertube HTTP API instead of spawning yt-dlp.
-        let ytm_hits = crate::multi_providers::MultiProviders::search_youtube_music(
-            &self.http,
-            &search_text,
-        )
-        .await;
-        for hit in ytm_hits {
-            let Some(vid_id) = hit.id.as_str().map(str::trim).filter(|s| s.len() == 11) else {
-                continue;
-            };
-            let dur_sec = hit.duration_ms as f64 / 1000.0;
+        // 1. Fast path (~200-350ms): YouTube Web Innertube search returns exact channel & duration.
+        for (vid_id, v_title, owner, dur_sec) in Self::search_youtube_web(&self.http, &search_text).await {
             if let Some(score) = Self::score_youtube_candidate(
                 &lower_orig_artist,
                 &lower_orig_title,
                 target_sec,
-                &hit.title,
-                &hit.artist,
+                &v_title,
+                &owner,
                 dur_sec,
             ) {
                 if score > best_score {
                     best_score = score;
-                    best_id = Some(vid_id.to_string());
+                    best_id = Some(vid_id);
+                }
+            }
+        }
+
+        // 2. Secondary fast path: YouTube Music Innertube HTTP API.
+        if best_id.is_none() {
+            let ytm_hits = crate::multi_providers::MultiProviders::search_youtube_music(
+                &self.http,
+                &search_text,
+            )
+            .await;
+            for hit in ytm_hits {
+                let Some(vid_id) = hit.id.as_str().map(str::trim).filter(|s| s.len() == 11) else {
+                    continue;
+                };
+                let dur_sec = hit.duration_ms as f64 / 1000.0;
+                if let Some(score) = Self::score_youtube_candidate(
+                    &lower_orig_artist,
+                    &lower_orig_title,
+                    target_sec,
+                    &hit.title,
+                    &hit.artist,
+                    dur_sec,
+                ) {
+                    if score > best_score {
+                        best_score = score;
+                        best_id = Some(vid_id.to_string());
+                    }
                 }
             }
         }
@@ -3649,7 +4077,7 @@ impl SoundCloudClient {
 
 
 
-                if let Some(audio_url) = self.resolve_official_youtube_stream(artist, title, 0).await {
+                if let Some(audio_url) = self.resolve_official_youtube_stream(artist, title, _opt_duration.unwrap_or(0)).await {
 
 
 
@@ -3701,7 +4129,7 @@ impl SoundCloudClient {
 
 
 
-                if let Some(audio_url) = self.resolve_official_youtube_stream(artist, title, 0).await {
+                if let Some(audio_url) = self.resolve_official_youtube_stream(artist, title, _opt_duration.unwrap_or(0)).await {
 
 
 

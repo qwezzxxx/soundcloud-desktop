@@ -15,8 +15,28 @@ use serde_json::Value;
 use soundcloud::{AppConfig, FormattedTrack, SoundCloudClient};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use tauri::{Manager, State};
+
+struct MainVisibilityState(AtomicBool);
+
+impl Default for MainVisibilityState {
+    fn default() -> Self {
+        Self(AtomicBool::new(true))
+    }
+}
+
+fn emit_main_visibility<R: tauri::Runtime, T: tauri::Emitter<R> + tauri::Manager<R>>(
+    target: &T,
+    visible: bool,
+) {
+    if let Some(vis_state) = target.try_state::<MainVisibilityState>() {
+        if vis_state.0.swap(visible, Ordering::AcqRel) == visible {
+            return;
+        }
+    }
+    let _ = target.emit("main-visibility", visible);
+}
 
 pub struct AppState {
     pub sc: Arc<SoundCloudClient>,
@@ -63,8 +83,10 @@ mod security_tests {
 
 #[tauri::command]
 async fn init_app(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<Value, String> {
-    let cfg = state.sc.load_config();
-    let likes = state.sc.load_local_likes();
+    let sc = state.sc.clone();
+    let (cfg, likes) = tokio::task::spawn_blocking(move || (sc.load_config(), sc.load_local_likes()))
+        .await
+        .map_err(|e| e.to_string())?;
     let profile = cfg.user_profile.clone();
     let mixed = cfg.cached_mixed.clone();
     let user = profile.clone();
@@ -113,7 +135,10 @@ async fn init_app(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<V
 
 #[tauri::command]
 async fn get_local_likes(state: State<'_, AppState>) -> Result<Vec<FormattedTrack>, String> {
-    Ok(state.sc.load_local_likes())
+    let sc = state.sc.clone();
+    tokio::task::spawn_blocking(move || sc.load_local_likes())
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -163,7 +188,10 @@ async fn save_config(cfg: AppConfig, state: State<'_, AppState>) -> Result<(), S
         discord_client_id,
     );
 
-    state.sc.save_config(&cfg)
+    let sc = state.sc.clone();
+    tokio::task::spawn_blocking(move || sc.save_config(&cfg))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -221,21 +249,58 @@ async fn transcribe_track(
 #[tauri::command]
 fn log_debug(msg: String) {
     use std::io::Write;
-    #[cfg(target_os = "linux")]
-    let p = resolve_config_path().with_file_name("debug_play.log");
-    #[cfg(not(target_os = "linux"))]
-    let p = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("debug_play.log"))).unwrap_or_else(|| std::path::PathBuf::from("debug_play.log"));
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
-        let _ = writeln!(f, "{}", msg);
-    }
+    static LOG_TX: OnceLock<std::sync::mpsc::SyncSender<String>> = OnceLock::new();
+    let tx = LOG_TX.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<String>(512);
+        std::thread::spawn(move || {
+            #[cfg(target_os = "linux")]
+            let log_path = resolve_config_path().with_file_name("debug_play.log");
+            #[cfg(not(target_os = "linux"))]
+            let log_path = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(|d| d.join("debug_play.log")))
+                .unwrap_or_else(|| std::path::PathBuf::from("debug_play.log"));
+
+            if let Ok(meta) = std::fs::metadata(&log_path) {
+                if meta.len() > 1_048_576 {
+                    let _ = std::fs::write(&log_path, b"");
+                }
+            }
+
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&log_path)
+                .ok();
+
+            for line in rx {
+                if file.is_none() {
+                    file = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(&log_path)
+                        .ok();
+                }
+                if let Some(ref mut f) = file {
+                    if writeln!(f, "{}", line).is_err() {
+                        file = None;
+                    }
+                }
+            }
+        });
+        tx
+    });
+    let _ = tx.try_send(msg);
 }
 
 #[tauri::command]
 async fn get_stream_url(track_id: Value, state: State<'_, AppState>) -> Result<String, String> {
     let started = std::time::Instant::now();
     let res = state.sc.resolve_stream_url(track_id).await;
-    log_debug(format!("[Rust] get_stream_url {} in {}ms",
-        if res.is_ok() { "succeeded" } else { "failed" }, started.elapsed().as_millis()));
+    match &res {
+        Ok(_) => log_debug(format!("[Rust] get_stream_url succeeded in {}ms", started.elapsed().as_millis())),
+        Err(err) => log_debug(format!("[Rust] get_stream_url failed in {}ms: {}", started.elapsed().as_millis(), err)),
+    }
     res
 }
 
@@ -664,7 +729,7 @@ fn win_close(window: tauri::Window) -> Result<(), String> {
     // Background mode: hide window to tray / background so music continues playing
     let _ = window.set_skip_taskbar(true);
     window.hide().map_err(|e| e.to_string())?;
-    let _ = tauri::Emitter::emit(&window, "main-visibility", false);
+    emit_main_visibility(&window, false);
     Ok(())
 }
 
@@ -681,7 +746,9 @@ fn win_show(window: tauri::Window, startup_shown: State<'_, Arc<AtomicBool>>) ->
     let _ = window.set_skip_taskbar(false);
     let _ = window.show();
     let _ = window.unminimize();
-    window.set_focus().map_err(|e| e.to_string())
+    let res = window.set_focus().map_err(|e| e.to_string());
+    emit_main_visibility(&window, true);
+    res
 }
 
 fn wallpaper_path() -> PathBuf {
@@ -689,31 +756,45 @@ fn wallpaper_path() -> PathBuf {
 }
 
 #[tauri::command]
-fn save_custom_wallpaper(data: String) -> Result<(), String> {
-    use std::io::Write;
-    let path = wallpaper_path();
-    let directory = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
-    let mut staged = tempfile::NamedTempFile::new_in(directory).map_err(|e| e.to_string())?;
-    staged.write_all(data.as_bytes()).map_err(|e| e.to_string())?;
-    staged.as_file().sync_all().map_err(|e| e.to_string())?;
-    staged.persist(path).map_err(|e| e.error.to_string())?;
-    Ok(())
+async fn save_custom_wallpaper(data: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        use std::io::Write;
+        let path = wallpaper_path();
+        let directory = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(std::path::Path::new("."));
+        let mut staged = tempfile::Builder::new()
+            .prefix(".onyx-wallpaper-")
+            .tempfile_in(directory)
+            .map_err(|e| e.to_string())?;
+        staged.write_all(data.as_bytes()).map_err(|e| e.to_string())?;
+        staged.flush().map_err(|e| e.to_string())?;
+        staged.persist(path).map_err(|e| e.error.to_string())?;
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn load_custom_wallpaper() -> Result<String, String> {
-    match std::fs::read_to_string(wallpaper_path()) {
+async fn load_custom_wallpaper() -> Result<String, String> {
+    tokio::task::spawn_blocking(|| match std::fs::read_to_string(wallpaper_path()) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
         result => result.map_err(|e| e.to_string()),
-    }
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn clear_custom_wallpaper() -> Result<(), String> {
-    match std::fs::remove_file(wallpaper_path()) {
+async fn clear_custom_wallpaper() -> Result<(), String> {
+    tokio::task::spawn_blocking(|| match std::fs::remove_file(wallpaper_path()) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         result => result.map_err(|e| e.to_string()),
-    }
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 fn resolve_config_path() -> PathBuf {
@@ -749,7 +830,7 @@ fn resolve_config_path() -> PathBuf {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(target_os = "linux")]
-    {
+    if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
         std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
     }
     #[cfg(target_os = "windows")]
@@ -795,8 +876,10 @@ pub fn run() {
                 let _ = window.show();
                 let _ = window.unminimize();
                 let _ = window.set_focus();
+                emit_main_visibility(&window, true);
             }
         }))
+        .manage(MainVisibilityState::default())
         .manage(startup_shown.clone())
         .manage(state)
         .setup(move |app| {
@@ -847,15 +930,22 @@ pub fn run() {
                                     let _ = w.show();
                                     let _ = w.unminimize();
                                     let _ = w.set_focus();
+                                    emit_main_visibility(&w, true);
                                 }
                             }
                             _ => {}
                         }
                     })
                     .on_tray_icon_event(|tray, event| {
+                        #[cfg(windows)]
                         let TrayIconEvent::Click {
                             button: MouseButton::Left, button_state: MouseButtonState::Up,
                             position, rect, ..
+                        } = event else { return };
+                        #[cfg(not(windows))]
+                        let TrayIconEvent::Click {
+                            button: MouseButton::Left, button_state: MouseButtonState::Up,
+                            ..
                         } = event else { return };
                         let app = tray.app_handle().clone();
                         // WebView2 creation needs the UI thread free to pump messages.
@@ -869,17 +959,20 @@ pub fn run() {
                                     if is_visible {
                                         let _ = w.set_skip_taskbar(true);
                                         let _ = w.hide();
+                                        emit_main_visibility(&w, false);
                                     } else {
                                         let _ = w.set_skip_taskbar(false);
                                         let _ = w.show();
                                         let _ = w.unminimize();
                                         let _ = w.set_focus();
+                                        emit_main_visibility(&w, true);
                                     }
                                 } else {
                                     let _ = w.set_skip_taskbar(false);
                                     let _ = w.show();
                                     let _ = w.unminimize();
                                     let _ = w.set_focus();
+                                    emit_main_visibility(&w, true);
                                 }
                             }
                         });
@@ -938,7 +1031,7 @@ pub fn run() {
                 tauri::WindowEvent::Focused(_) | tauri::WindowEvent::Resized(_)
             ) {
                 let visible = window.is_visible().unwrap_or(true) && !window.is_minimized().unwrap_or(false);
-                let _ = tauri::Emitter::emit(window, "main-visibility", visible);
+                emit_main_visibility(window, visible);
             }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 // Only the main player window minimizes to tray; auxiliary windows
@@ -947,7 +1040,7 @@ pub fn run() {
                     api.prevent_close();
                     let _ = window.set_skip_taskbar(true);
                     let _ = window.hide();
-                    let _ = tauri::Emitter::emit(window, "main-visibility", false);
+                    emit_main_visibility(window, false);
                 }
             }
         })

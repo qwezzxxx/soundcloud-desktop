@@ -330,32 +330,104 @@
     html.platform-linux body {
       font-family: "Inter", "Cantarell", "Noto Sans", "Ubuntu", system-ui, -apple-system, sans-serif;
       -webkit-font-smoothing: antialiased;
-      text-rendering: optimizeLegibility;
+      text-rendering: optimizeSpeed;
+      transition: none !important;
     }
     html.platform-linux body {
-      background-attachment: scroll;
+      background-attachment: scroll !important;
     }
-    /* Disable CPU-bound backdrop-filter blur on Linux WebKitGTK (WEBKIT_DISABLE_DMABUF_RENDERER=1) */
+    html.platform-linux .tab-content,
+    html.platform-linux .ambient-bg {
+      animation: none !important;
+      transition: none !important;
+    }
+    /* Disable CPU-bound backdrop-filter blur and heavy Gaussian filter blurs on Linux WebKitGTK (WEBKIT_DISABLE_DMABUF_RENDERER=1) */
     html.platform-linux *,
     html.platform-linux *::before,
     html.platform-linux *::after {
       -webkit-backdrop-filter: none !important;
       backdrop-filter: none !important;
     }
-    html.platform-linux #immersive-ambient-bg {
-      filter: blur(18px) !important;
-      transform: none !important;
+    html.platform-linux :is(.blur-3xl, .blur-2xl, .blur-xl, .blur-lg, #wave-bg-blob, #wave-bg-blob-2, #wave-glow-ring, #artist-ambient-bg) {
+      filter: none !important;
+    }
+    html.platform-linux #wave-bg-blob,
+    html.platform-linux #wave-bg-blob-2 {
+      opacity: 0.28 !important;
+    }
+    html.platform-linux #wave-glow-ring {
+      opacity: 0.16 !important;
+    }
+    html.platform-linux #artist-ambient-bg {
+      opacity: 0.12 !important;
+      transform: scale(1.1) translateZ(0) !important;
+    }
+    html.platform-linux .transition-all {
+      transition-property: opacity, transform, background-color, border-color, color !important;
+    }
+    html.platform-linux #immersive-player-view {
+      transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1) !important;
+    }
+    html.platform-linux #immersive-ambient-bg,
+    html.platform-linux #immersive-theme-overlay {
+      filter: none !important;
+      transition: none !important;
+      transform: translateZ(0) !important;
+      contain: strict;
+    }
+    html.platform-linux #immersive-lyrics-content {
+      contain: layout style;
+      scroll-behavior: auto !important;
+      -webkit-mask-image: none !important;
+      mask-image: none !important;
+    }
+    html.platform-linux .synced-lyric-line,
+    html.platform-linux .synced-lyric-line.lyric-past,
+    html.platform-linux .synced-lyric-line.lyric-future {
+      font-size: 1.5rem !important;
+      max-width: 86%;
+      will-change: auto !important;
+      transition: opacity 0.14s linear, color 0.14s linear !important;
+      filter: none !important;
+      text-shadow: none !important;
+    }
+    html.platform-linux .synced-lyric-line.lyric-active {
+      font-size: 1.5rem !important;
+      max-width: 86%;
+      will-change: auto !important;
+      transform: scale(1.07);
+      transform-origin: left center;
+      transition: transform 0.14s ease-out, opacity 0.14s linear, color 0.14s linear !important;
+      filter: none !important;
+      text-shadow: none !important;
     }
     html.platform-linux .animate-blob-morph,
-    html.platform-linux .animate-pulse {
+    html.platform-linux .animate-pulse,
+    html.platform-linux .animate-ping {
       animation: none !important;
     }
     html.platform-linux #player-content-shell > .overflow-y-auto {
       contain: layout style;
+      overflow-x: hidden;
+      overscroll-behavior: contain;
     }
-    html.platform-linux :is(.liked-track-row, .search-result-row, .card-glass, .card-dark, .wave-track-row) {
+    html.platform-linux :is(.liked-track-row, .search-track-item, .artist-track-item) {
+      content-visibility: auto;
+      contain-intrinsic-size: 60px;
+      contain: layout style paint;
+    }
+    html.platform-linux #wave-track-list > div {
+      content-visibility: auto;
+      contain-intrinsic-size: 56px;
+      contain: layout style paint;
+    }
+    html.platform-linux :is(.liked-track-row, .search-result-row, .search-track-item, .artist-track-item, .card-glass, .settings-card, .card-dark, .ui-panel-glass, aside, header, footer, .wave-track-row, .quick-card) {
       transition: background-color 0.08s linear, border-color 0.08s linear !important;
       box-shadow: none !important;
+    }
+    html.platform-linux :is(.liked-track-row, .search-track-item, .artist-track-item, .card-glass, .wave-track-row, .quick-card) img {
+      transition: none !important;
+      transform: none !important;
     }
 
 
@@ -922,11 +994,7 @@
 
       scrollbar-color: rgba(255, 255, 255, 0.12) transparent;
 
-
-
-
-
-
+      overflow-x: hidden !important;
 
     }
 
@@ -945,6 +1013,7 @@
 
 
       width: 4px;
+      height: 0px;
 
 
 
@@ -952,6 +1021,11 @@
 
 
 
+    }
+
+    .lyrics-karaoke-container::-webkit-scrollbar:horizontal {
+      display: none;
+      height: 0px;
     }
 
 
@@ -1256,7 +1330,7 @@
 
 
 
-      transition: font-size 0.22s ease, opacity 0.22s ease, transform 0.22s ease, color 0.22s ease;
+      transition: transform 0.25s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.25s ease, color 0.25s ease;
 
 
 
@@ -1264,7 +1338,7 @@
 
 
 
-      will-change: transform, opacity, font-size;
+      will-change: transform, opacity;
 
 
 
@@ -3803,6 +3877,7 @@
       box-shadow: 0 16px 48px rgba(0, 0, 0, 0.24);
     }
 
+    #queue-drawer.translate-x-full,
     #immersive-player-view > #queue-drawer.translate-x-full {
       transform: translateX(calc(100% + 24px));
       visibility: hidden;
@@ -5900,7 +5975,7 @@
                 <button onclick="setWaveMood(this, 'sad')" class="wave-mood-chip px-2.5 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all hover:scale-105 active:scale-95" data-mood="sad">
                   🌧️ Грустное
                 </button>
-                <button onclick="setWaveMood(this, 'favorites')" class="wave-mood-chip px-2.5 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all hover:scale-105 active:scale-95" data-mood="favorites">
+                <button onclick="setWaveMood(this, 'favorites')" class="wave-mood-chip px-2.5 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all hover:scale-105 active:scale-95" data-mood="favorites" title="Лайкнутые треки, треки любимых исполнителей и самые похожие на ваши лайки">
                   ❤️ Любимое
                 </button>
                 <button onclick="setWaveMood(this, 'new')" class="wave-mood-chip px-2.5 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all hover:scale-105 active:scale-95" data-mood="new">
@@ -8673,7 +8748,7 @@
 
 
 
-        <div id="immersive-lyrics-content" class="lyrics-karaoke-container flex-1 overflow-y-auto px-4 py-8 space-y-4 scroll-smooth" style="mask-image: linear-gradient(to bottom, transparent 0%, black 10%, black 90%, transparent 100%); -webkit-mask-image: linear-gradient(to bottom, transparent 0%, black 10%, black 90%, transparent 100%);">
+        <div id="immersive-lyrics-content" class="lyrics-karaoke-container flex-1 overflow-y-auto overflow-x-hidden px-4 py-8 space-y-4 scroll-smooth" style="mask-image: linear-gradient(to bottom, transparent 0%, black 10%, black 90%, transparent 100%); -webkit-mask-image: linear-gradient(to bottom, transparent 0%, black 10%, black 90%, transparent 100%);">
 
 
 
@@ -9981,7 +10056,23 @@
 
 
 
-      saveConfig: (cfg) => api.invoke('save_config', { cfg }),
+      saveConfig: (cfg) => {
+        if (!cfg || typeof cfg !== 'object') return api.invoke('save_config', { cfg });
+        const { cached_likes, cached_mixed, cached_trending, users, ...rest } = cfg;
+        let slimUsers = users;
+        if (users && typeof users === 'object') {
+          slimUsers = {};
+          for (const [uid, u] of Object.entries(users)) {
+            if (u && typeof u === 'object' && u.session && Array.isArray(u.session.queue) && u.session.queue.length > 1) {
+              const { queue, ...uSessionRest } = u.session;
+              slimUsers[uid] = { ...u, session: { ...uSessionRest, queue: u.session.track ? [u.session.track] : [] } };
+            } else {
+              slimUsers[uid] = u;
+            }
+          }
+        }
+        return api.invoke('save_config', { cfg: { ...rest, users: slimUsers } });
+      },
 
 
 
@@ -10670,136 +10761,49 @@
 
     window.switchTab = switchTab;
 
+    let saveConfigTimer = null;
+    let lastDiskConfigSaveAt = 0;
+    function scheduleSaveConfig(immediate = false, cfg = appConfig) {
+      if (!cfg) return;
+      if (saveConfigTimer) {
+        clearTimeout(saveConfigTimer);
+        saveConfigTimer = null;
+      }
+      if (immediate) {
+        lastDiskConfigSaveAt = Date.now();
+        api.saveConfig(cfg).catch(() => {});
+        return;
+      }
+      saveConfigTimer = setTimeout(() => {
+        saveConfigTimer = null;
+        if (!appConfig) return;
+        lastDiskConfigSaveAt = Date.now();
+        api.saveConfig(appConfig).catch(() => {});
+      }, 2000);
+    }
+
     function switchTab(tabId) {
       currentActiveTab = tabId;
       if (tabId === 'tab-home') renderRecentlyPlayed();
 
-
-
-
-
-
-
       try {
-
-
-
-
-
-
-
         localStorage.setItem('sc_desktop_active_tab', tabId);
-
-
-
-
-
-
-
-        if (appConfig) {
-
-
-
-
-
-
-
+        if (appConfig && appConfig.last_tab !== tabId) {
           appConfig.last_tab = tabId;
-
-
-
-
-
-
-
-          api.saveConfig(appConfig).catch(() => {});
-
-
-
-
-
-
-
+          scheduleSaveConfig(false);
         }
-
-
-
-
-
-
-
       } catch (_) {}
 
-
-
-
-
-
-
       tabContents.forEach(tab => tab.classList.remove('active'));
-
-
-
-
-
-
-
       navButtons.forEach(btn => {
-
-
-
-
-
-
-
         btn.classList.remove('bg-white/10', 'text-white');
-
-
-
-
-
-
-
         btn.classList.add('text-neutral-400');
-
-
-
-
-
-
-
       });
 
-
-
-
-
-
-
-      userAvatarBtn.classList.remove('text-white');
-
-
-
-
-
-
-
+      userAvatarBtn.classList.remove('ring-2', 'ring-white/80', 'bg-white/20', 'text-white');
       userAvatarBtn.classList.add('text-neutral-400');
 
-
-
-
-
-
-
       const activeTab = document.getElementById(tabId);
-
-
-
-
-
-
-
       if (activeTab) activeTab.classList.add('active');
       if (tabId === 'tab-library') {
         if (typeof fastSyncLikes === 'function') {
@@ -10823,132 +10827,20 @@
         }
       }
 
-
-
-
-
-
-
-      const scrollContainer = document.querySelector('.overflow-y-auto');
-
-
-
-
-
-
-
+      const scrollContainer = document.querySelector('#player-content-shell > .overflow-y-auto') || document.querySelector('.overflow-y-auto');
       if (scrollContainer) scrollContainer.scrollTop = 0;
 
-
-
-
-
-
-
       const activeBtn = document.querySelector(`[data-tab="${tabId}"]`);
-
-
-
-
-
-
-
       if (activeBtn) {
-
-
-
-
-
-
-
         activeBtn.classList.remove('text-neutral-400');
-
-
-
-
-
-
-
         activeBtn.classList.add('text-white');
-
-
-
-
-
-
-
       }
 
-
-
-
-
-
-
       if (tabId === 'tab-profile') {
-
-
-
-
-
-
-
         userAvatarBtn.classList.remove('text-neutral-400');
-
-
-
-
-
-
-
-        userAvatarBtn.classList.add('text-white');
-
-
-
-
-
-
-
-      }
-
-
-
-
-
-
-
-      if (tabId === 'tab-profile') {
-
-
-
-
-
-
-
-        userAvatarBtn.classList.add('ring-2', 'ring-white/80', 'bg-white/20');
-
-
-
-
-
-
-
+        userAvatarBtn.classList.add('text-white', 'ring-2', 'ring-white/80', 'bg-white/20');
         renderProfileFavoriteGrid(allTracks);
-
-
-
-
-
-
-
       }
-
-
-
-
-
-
-
     }
 
 
@@ -11123,12 +11015,6 @@
         }
         lastTitlebarClickTime = now;
         api.winStartDrag().catch(() => {});
-      });
-
-      titlebar.addEventListener('dblclick', (e) => {
-        if (!e.target.closest('button, input, a, select, [data-no-drag]')) {
-          api.winToggleMaximize();
-        }
       });
     }
 
@@ -12059,7 +11945,7 @@
           root.style.setProperty('background-image', bgImg, 'important');
           body.style.setProperty('background-color', bgCol, 'important');
           body.style.setProperty('background-image', bgImg, 'important');
-          body.style.setProperty('background-attachment', 'fixed');
+          body.style.setProperty('background-attachment', isPlatformLinux ? 'scroll' : 'fixed');
           body.style.setProperty('background-size', 'cover');
         }
       }
@@ -12304,11 +12190,13 @@
 
       document.documentElement.style.setProperty('--glass-blur', isEnabled ? `${px}px` : '0px');
 
-      const filterVal = isEnabled && px > 0 ? `blur(${px}px)` : 'none';
-      document.querySelectorAll('.card-glass, .ui-panel-glass, .settings-card').forEach(el => {
-        el.style.backdropFilter = filterVal;
-        el.style.webkitBackdropFilter = filterVal;
-      });
+      const filterVal = !isPlatformLinux && isEnabled && px > 0 ? `blur(${px}px)` : 'none';
+      if (!isPlatformLinux) {
+        document.querySelectorAll('.card-glass, .ui-panel-glass, .settings-card').forEach(el => {
+          el.style.backdropFilter = filterVal;
+          el.style.webkitBackdropFilter = filterVal;
+        });
+      }
 
       const slider = document.getElementById('blur-slider');
       const valLabel = document.getElementById('blur-val');
@@ -13052,13 +12940,11 @@
 
         if (glowIntensityVal) glowIntensityVal.textContent = val + '%';
 
-
-
-
-
-
-
-        document.body.style.filter = `brightness(${90 + (val * 0.1)}%)`;
+        if (!isPlatformLinux) {
+          document.body.style.filter = `brightness(${90 + (val * 0.1)}%)`;
+        } else {
+          document.body.style.filter = '';
+        }
 
 
 
@@ -14665,6 +14551,9 @@
 
 
       }
+      if (typeof prewarmedMoodQueues !== 'undefined') {
+        prewarmedMoodQueues.delete('favorites');
+      }
 
 
 
@@ -15157,7 +15046,7 @@
     }
     window.loadUserSettings = loadUserSettings;
 
-    function saveUserSettings(userId, updates = {}) {
+    function saveUserSettings(userId, updates = {}, skipSaveConfig = false) {
       if (!userId) return;
       const uid = String(userId);
       if (!appConfig) appConfig = {};
@@ -15179,7 +15068,9 @@
         localStorage.setItem(`sc_user_${uid}_settings`, JSON.stringify(merged));
       } catch (_) {}
 
-      api.saveConfig(appConfig).catch(() => {});
+      if (!skipSaveConfig) {
+        scheduleSaveConfig(false);
+      }
     }
     window.saveUserSettings = saveUserSettings;
 
@@ -15229,7 +15120,24 @@
       return null;
     }
 
-    function saveSessionState(sync = false) {
+    function compactSessionTrack(t) {
+      if (!t || t.id == null) return null;
+      return {
+        id: t.id,
+        title: t.title,
+        artist: t.artist || t.user?.username,
+        user_id: t.user_id ?? t.user?.id,
+        cover: t.cover || t.artwork_url,
+        artwork_url: t.artwork_url || t.cover,
+        duration: t.duration,
+        duration_ms: t.duration_ms,
+        permalink_url: t.permalink_url,
+        ...(t.liked !== undefined ? { liked: t.liked } : {}),
+        ...(t.provider ? { provider: t.provider } : {})
+      };
+    }
+
+    function saveSessionState(sync = true) {
       try {
         const curTrack = playerSessionTrack;
         if (!curTrack || curTrack.id == null) return;
@@ -15237,24 +15145,17 @@
         const curTime = pendingSessionSeek?.trackId === String(curTrack?.id)
           ? pendingSessionSeek.time
           : (audioEngine?.currentTime || 0);
+        const compactCur = {
+          ...compactSessionTrack(curTrack),
+          waveform_url: curTrack.waveform_url,
+          stream_url: curTrack.stream_url
+        };
         const sessionData = {
           userId: currentUser?.id == null ? null : String(currentUser.id),
           trackIndex: currentTrackIndex,
           trackId: curTrack ? curTrack.id : currentlyPlayingTrackId,
-          track: curTrack ? {
-            id: curTrack.id,
-            title: curTrack.title,
-            artist: curTrack.artist || curTrack.user?.username,
-            user_id: curTrack.user_id ?? curTrack.user?.id,
-            cover: curTrack.cover || curTrack.artwork_url,
-            artwork_url: curTrack.artwork_url || curTrack.cover,
-            duration: curTrack.duration,
-            duration_ms: curTrack.duration_ms,
-            waveform_url: curTrack.waveform_url,
-            stream_url: curTrack.stream_url,
-            permalink_url: curTrack.permalink_url
-          } : null,
-          queue: (currentQueue && currentQueue.length > 0) ? currentQueue.slice(0, 200) : [],
+          track: compactCur,
+          queue: (currentQueue && currentQueue.length > 0) ? currentQueue.slice(0, 200).map(compactSessionTrack).filter(Boolean) : [],
           currentTime: curTime,
           activeTab: localStorage.getItem('sc_desktop_active_tab') || 'tab-home',
           volume: volumeSlider ? parseInt(volumeSlider.value) : (appConfig && appConfig.volume !== undefined ? appConfig.volume : 80),
@@ -15275,25 +15176,33 @@
             localStorage.setItem(key, serialized);
           } catch (_) {
             try {
-              localStorage.setItem(key, JSON.stringify({ ...sessionData, trackIndex: 0, queue: [sessionData.track] }));
+              localStorage.setItem(key, JSON.stringify({ ...sessionData, trackIndex: 0, queue: [compactCur] }));
             } catch (_) {}
           }
         }
         persistSession('sc_desktop_session');
         if (currentUser && currentUser.id) {
           const uid = String(currentUser.id);
-          persistSession(`sc_user_${uid}_session`);
-          if (typeof saveUserSettings === 'function') {
-            saveUserSettings(uid, { session: sessionData });
+          if (sync || !getInvoke()) {
+            persistSession(`sc_user_${uid}_session`);
+            if (typeof saveUserSettings === 'function') {
+              saveUserSettings(uid, {
+                session: { ...sessionData, queue: compactCur ? [compactCur] : [] }
+              }, true);
+            }
           }
         }
 
-        // 3. Persist to appConfig and disk
+        // 3. Persist to appConfig and disk (debounced unless explicitly flushing)
         if (appConfig) {
           appConfig.session = sessionData;
           appConfig.last_tab = sessionData.activeTab;
           appConfig.volume = sessionData.volume;
-          api.saveConfig(appConfig).catch(() => {});
+          if (sync) {
+            scheduleSaveConfig(true);
+          } else if (Date.now() - lastDiskConfigSaveAt >= 25000) {
+            scheduleSaveConfig(false);
+          }
         }
       } catch (err) {
         console.warn('saveSessionState error:', err);
@@ -15415,7 +15324,7 @@
         }
 
         if (track) {
-          warmStreamUrl(track.id);
+          warmStreamUrl(track);
           playerSessionTrack = track;
           currentlyPlayingTrackId = track.id;
           syncProfileFavoriteCards(false);
@@ -15486,28 +15395,59 @@
       return null;
     }
 
-    function cacheStreamUrl(trackId, url) {
-      if (!trackId || !url) return;
-      streamUrlCache.set(String(trackId), url);
-      streamUrlCacheAt.set(String(trackId), Date.now());
+    function streamCacheKey(trackOrId) {
+      if (!trackOrId) return '';
+      if (typeof trackOrId === 'object') {
+        const id = trackOrId.id == null ? '' : String(trackOrId.id);
+        if (!id) return '';
+        const prov = trackOrId.provider ? String(trackOrId.provider).toLowerCase() : '';
+        return prov && prov !== 'soundcloud' ? `${prov}:${id}` : id;
+      }
+      return String(trackOrId);
     }
 
-    function invalidateStreamUrl(trackId) {
-      if (!trackId) return;
-      streamUrlCache.delete(String(trackId));
-      streamUrlCacheAt.delete(String(trackId));
+    function streamRequestPayload(trackOrId) {
+      if (trackOrId && typeof trackOrId === 'object') {
+        const prov = trackOrId.provider ? String(trackOrId.provider).toLowerCase() : '';
+        if (prov && prov !== 'soundcloud') {
+          return {
+            id: String(trackOrId.id),
+            title: String(trackOrId.title || ''),
+            artist: String(trackOrId.artist || trackOrId.user?.username || ''),
+            duration: Number(trackOrId.duration_ms) || 0,
+            provider: prov
+          };
+        }
+        return trackOrId.id;
+      }
+      return trackOrId;
     }
 
-    function getCachedStreamUrl(trackId) {
-      if (!trackId || !streamUrlCache.has(String(trackId))) return null;
-      const url = streamUrlCache.get(String(trackId));
-      const cachedAt = streamUrlCacheAt.get(String(trackId)) || 0;
+    function cacheStreamUrl(trackOrId, url) {
+      const key = streamCacheKey(trackOrId);
+      if (!key || !url) return;
+      streamUrlCache.set(key, url);
+      streamUrlCacheAt.set(key, Date.now());
+    }
+
+    function invalidateStreamUrl(trackOrId) {
+      const key = streamCacheKey(trackOrId);
+      if (!key) return;
+      streamUrlCache.delete(key);
+      streamUrlCacheAt.delete(key);
+    }
+
+    function getCachedStreamUrl(trackOrId) {
+      const key = streamCacheKey(trackOrId);
+      if (!key || !streamUrlCache.has(key)) return null;
+      const url = streamUrlCache.get(key);
+      const cachedAt = streamUrlCacheAt.get(key) || 0;
       const expiresAt = streamUrlExpiresAtMs(url);
       const validUntil = expiresAt != null
         ? Math.min(expiresAt - 60_000, cachedAt + 60 * 60_000)
         : cachedAt + STREAM_URL_TTL_MS;
       if (Date.now() >= validUntil) {
-        invalidateStreamUrl(trackId);
+        invalidateStreamUrl(key);
         return null;
       }
       return url;
@@ -15517,14 +15457,15 @@
     // yt-dlp (a few seconds). Prefetch and playback used to ask for the same track at
     // the same time and run yt-dlp twice; share a single in-flight promise instead.
     const streamRequests = new Map();
-    function requestStreamUrl(trackId) {
-      if (!trackId) return Promise.reject(new Error('empty track id'));
-      const existing = streamRequests.get(String(trackId));
+    function requestStreamUrl(trackOrId) {
+      const key = streamCacheKey(trackOrId);
+      if (!key) return Promise.reject(new Error('empty track id'));
+      const existing = streamRequests.get(key);
       if (existing) return existing;
-      const pending = api.getStreamUrl(trackId).finally(() => {
-        if (streamRequests.get(String(trackId)) === pending) streamRequests.delete(String(trackId));
+      const pending = api.getStreamUrl(streamRequestPayload(trackOrId)).finally(() => {
+        if (streamRequests.get(key) === pending) streamRequests.delete(key);
       });
-      streamRequests.set(String(trackId), pending);
+      streamRequests.set(key, pending);
       return pending;
     }
 
@@ -15540,14 +15481,25 @@
       clearTimeout(hoverStreamTimer);
       if (!row) return;
       hoverStreamTimer = setTimeout(() => {
-        if (row.matches(':hover') && streamRequests.size === 0) warmStreamUrl(row.dataset.trackId);
+        if (!row.matches(':hover') || streamRequests.size !== 0) return;
+        const target = row.dataset.provider
+          ? {
+              id: row.dataset.trackId,
+              title: row.dataset.title || '',
+              artist: row.dataset.artist || '',
+              duration_ms: Number(row.dataset.durationMs) || 0,
+              provider: row.dataset.provider
+            }
+          : row.dataset.trackId;
+        warmStreamUrl(target);
       }, 300);
     });
 
-    function warmStreamUrl(trackId) {
-      if (!trackId || getCachedStreamUrl(trackId)) return Promise.resolve(null);
-      return requestStreamUrl(trackId).then(url => {
-        if (url) cacheStreamUrl(trackId, url);
+    function warmStreamUrl(trackOrId) {
+      const key = streamCacheKey(trackOrId);
+      if (!key || getCachedStreamUrl(trackOrId)) return Promise.resolve(null);
+      return requestStreamUrl(trackOrId).then(url => {
+        if (url) cacheStreamUrl(trackOrId, url);
         return url;
       }).catch(() => null);
     }
@@ -15609,14 +15561,14 @@
       }, 1200);
 
       // Warm sequentially so YouTube fallback tracks don't spawn competing yt-dlp processes.
-      await warmStreamUrl(nextT.id);
+      await warmStreamUrl(nextT);
       for (const idx of lookahead) {
         if (!stillCurrent()) return;
         const t = currentQueue[idx];
-        if (!t || !t.id || getCachedStreamUrl(t.id)) continue;
+        if (!t || !t.id || getCachedStreamUrl(t)) continue;
         await new Promise(r => setTimeout(r, 150));
         if (!stillCurrent()) return;
-        await warmStreamUrl(t.id);
+        await warmStreamUrl(t);
       }
     }
 
@@ -15659,7 +15611,327 @@
       return { url, hls };
     }
 
+    let linuxSpectrumChunks = [];
+    let linuxDecodeCtx = null;
+    const LINUX_SPECTRUM_FPS = 20;
+    const LINUX_SPECTRUM_BANDS = 24;
+    const linuxBlurredBgCache = new Map();
+    let linuxBlurredBgReqId = 0;
+
+    function safeCssBgUrl(url) {
+      return String(url || '').replace(/["\\\r\n]/g, '\\$&');
+    }
+
+    function boxBlurRgbaPass(src, dst, width, height, radius, horizontal) {
+      const len = horizontal ? width : height;
+      const lines = horizontal ? height : width;
+      const win = radius * 2 + 1;
+      for (let line = 0; line < lines; line++) {
+        let r = 0, g = 0, b = 0, a = 0;
+        for (let k = -radius; k <= radius; k++) {
+          const p = Math.max(0, Math.min(len - 1, k));
+          const idx = horizontal ? (line * width + p) * 4 : (p * width + line) * 4;
+          r += src[idx]; g += src[idx + 1]; b += src[idx + 2]; a += src[idx + 3];
+        }
+        for (let pos = 0; pos < len; pos++) {
+          const outIdx = horizontal ? (line * width + pos) * 4 : (pos * width + line) * 4;
+          dst[outIdx] = (r / win) | 0;
+          dst[outIdx + 1] = (g / win) | 0;
+          dst[outIdx + 2] = (b / win) | 0;
+          dst[outIdx + 3] = (a / win) | 0;
+          const prevP = Math.max(0, pos - radius);
+          const nextP = Math.min(len - 1, pos + radius + 1);
+          const prevIdx = horizontal ? (line * width + prevP) * 4 : (prevP * width + line) * 4;
+          const nextIdx = horizontal ? (line * width + nextP) * 4 : (nextP * width + line) * 4;
+          r += src[nextIdx] - src[prevIdx];
+          g += src[nextIdx + 1] - src[prevIdx + 1];
+          b += src[nextIdx + 2] - src[prevIdx + 2];
+          a += src[nextIdx + 3] - src[prevIdx + 3];
+        }
+      }
+    }
+
+    function setLinuxPreblurredBg(immBg, coverUrl) {
+      if (!immBg || !coverUrl) return;
+      const cached = linuxBlurredBgCache.get(coverUrl);
+      if (cached) {
+        linuxBlurredBgCache.delete(coverUrl);
+        linuxBlurredBgCache.set(coverUrl, cached);
+        immBg.style.backgroundImage = `url("${safeCssBgUrl(cached)}")`;
+        return;
+      }
+      immBg.style.backgroundImage = `url("${safeCssBgUrl(coverUrl)}")`;
+      const reqId = ++linuxBlurredBgReqId;
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => {
+        if (reqId !== linuxBlurredBgReqId) return;
+        try {
+          const size = 96;
+          const canvas = document.createElement('canvas');
+          canvas.width = size;
+          canvas.height = size;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) return;
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = 'high';
+          ctx.drawImage(img, -8, -8, size + 16, size + 16);
+          const imgData = ctx.getImageData(0, 0, size, size);
+          const tmp = new Uint8ClampedArray(imgData.data.length);
+          for (let pass = 0; pass < 2; pass++) {
+            boxBlurRgbaPass(imgData.data, tmp, size, size, 4, true);
+            boxBlurRgbaPass(tmp, imgData.data, size, size, 4, false);
+          }
+          ctx.putImageData(imgData, 0, 0);
+          const dataUrl = canvas.toDataURL('image/jpeg', 0.72);
+          if (linuxBlurredBgCache.size >= 30) {
+            const oldestKey = linuxBlurredBgCache.keys().next().value;
+            if (oldestKey !== undefined) linuxBlurredBgCache.delete(oldestKey);
+          }
+          linuxBlurredBgCache.set(coverUrl, dataUrl);
+          if (reqId === linuxBlurredBgReqId) {
+            immBg.style.backgroundImage = `url("${safeCssBgUrl(dataUrl)}")`;
+          }
+        } catch (_) {}
+      };
+      img.onerror = () => {
+        if (reqId === linuxBlurredBgReqId) {
+          immBg.style.backgroundImage = `url("${safeCssBgUrl(coverUrl)}")`;
+        }
+      };
+      img.src = coverUrl;
+    }
+
+    let linuxFftWorker = null;
+    let linuxFftWorkerDisabled = false;
+    let linuxFftJobId = 0;
+    const linuxFftCallbacks = new Map();
+
+    function getLinuxFftWorker() {
+      if (linuxFftWorker || linuxFftWorkerDisabled || typeof Worker === 'undefined') return linuxFftWorker;
+      try {
+        const src = `
+          let cachedSr = 0, cachedHann = null, cachedBands = null;
+          const FFT_SIZE = 1024, BANDS = ${LINUX_SPECTRUM_BANDS}, FPS = ${LINUX_SPECTRUM_FPS};
+          function fft(re, im) {
+            const n = re.length;
+            for (let i = 1, j = 0; i < n; i++) {
+              let bit = n >> 1;
+              for (; j & bit; bit >>= 1) j ^= bit;
+              j ^= bit;
+              if (i < j) {
+                let t = re[i]; re[i] = re[j]; re[j] = t;
+                t = im[i]; im[i] = im[j]; im[j] = t;
+              }
+            }
+            for (let len = 2; len <= n; len <<= 1) {
+              const ang = -2 * Math.PI / len;
+              const wlenRe = Math.cos(ang), wlenIm = Math.sin(ang);
+              for (let i = 0; i < n; i += len) {
+                let wRe = 1, wIm = 0;
+                const half = len >> 1;
+                for (let j = 0; j < half; j++) {
+                  const uRe = re[i + j], uIm = im[i + j];
+                  const vRe = re[i + j + half] * wRe - im[i + j + half] * wIm;
+                  const vIm = re[i + j + half] * wIm + im[i + j + half] * wRe;
+                  re[i + j] = uRe + vRe; im[i + j] = uIm + vIm;
+                  re[i + j + half] = uRe - vRe; im[i + j + half] = uIm - vIm;
+                  const nextRe = wRe * wlenRe - wIm * wlenIm;
+                  wIm = wRe * wlenIm + wIm * wlenRe;
+                  wRe = nextRe;
+                }
+              }
+            }
+          }
+          self.onmessage = (e) => {
+            const { jobId, pcm, sr } = e.data;
+            if (!cachedHann) {
+              cachedHann = new Float32Array(FFT_SIZE);
+              for (let k = 0; k < FFT_SIZE; k++) cachedHann[k] = 0.5 * (1 - Math.cos(2 * Math.PI * k / (FFT_SIZE - 1)));
+            }
+            if (cachedSr !== sr || !cachedBands) {
+              cachedSr = sr;
+              const binHz = sr / FFT_SIZE;
+              cachedBands = [];
+              for (let b = 0; b < BANDS; b++) {
+                const f0 = 700 * ((1 + 35 / 700) * ((700 + 15000) / (700 + 35)) ** (b / BANDS) - 1);
+                const f1 = 700 * ((1 + 35 / 700) * ((700 + 15000) / (700 + 35)) ** ((b + 1) / BANDS) - 1);
+                cachedBands.push([
+                  Math.max(1, Math.floor(f0 / binHz)),
+                  Math.min(FFT_SIZE / 2 - 1, Math.max(Math.ceil(f0 / binHz), Math.ceil(f1 / binHz)))
+                ]);
+              }
+            }
+            const hop = Math.max(1, Math.floor(sr / FPS));
+            const numFrames = Math.max(1, Math.floor((pcm.length - FFT_SIZE) / hop));
+            const data = new Float32Array(numFrames * BANDS);
+            const re = new Float32Array(FFT_SIZE);
+            const im = new Float32Array(FFT_SIZE);
+            const invHalfN = 1 / (FFT_SIZE * 0.5);
+            for (let f = 0; f < numFrames; f++) {
+              const off = f * hop;
+              for (let k = 0; k < FFT_SIZE; k++) {
+                re[k] = (pcm[off + k] || 0) * cachedHann[k];
+                im[k] = 0;
+              }
+              fft(re, im);
+              const base = f * BANDS;
+              for (let b = 0; b < BANDS; b++) {
+                const [first, end] = cachedBands[b];
+                let peakSq = 0;
+                for (let bin = first; bin <= end; bin++) {
+                  const rr = re[bin], ii = im[bin];
+                  const magSq = rr * rr + ii * ii;
+                  if (magSq > peakSq) peakSq = magSq;
+                }
+                const peak = Math.sqrt(peakSq) * invHalfN;
+                const db = 20 * Math.log10(peak + 1e-6);
+                data[base + b] = Math.max(0, Math.min(1, (db + 68) / 58));
+              }
+            }
+            self.postMessage({ jobId, numFrames, data }, [data.buffer]);
+          };
+        `;
+        const blob = new Blob([src], { type: 'application/javascript' });
+        const url = URL.createObjectURL(blob);
+        linuxFftWorker = new Worker(url);
+        URL.revokeObjectURL(url);
+        linuxFftWorker.onmessage = (e) => {
+          const { jobId, numFrames, data } = e.data;
+          const cb = linuxFftCallbacks.get(jobId);
+          linuxFftCallbacks.delete(jobId);
+          if (cb) cb(numFrames, data);
+        };
+        linuxFftWorker.onerror = () => {
+          linuxFftWorkerDisabled = true;
+          try { linuxFftWorker.terminate(); } catch (_) {}
+          linuxFftWorker = null;
+          linuxFftCallbacks.clear();
+        };
+      } catch (_) {
+        linuxFftWorkerDisabled = true;
+      }
+      return linuxFftWorker;
+    }
+
+    function hasMp4Box(bytes, fourcc) {
+      if (!bytes || bytes.byteLength < 8) return false;
+      const c0 = fourcc.charCodeAt(0);
+      const c1 = fourcc.charCodeAt(1);
+      const c2 = fourcc.charCodeAt(2);
+      const c3 = fourcc.charCodeAt(3);
+      let off = 0;
+      while (off + 8 <= bytes.byteLength) {
+        if (bytes[off + 4] === c0 && bytes[off + 5] === c1 && bytes[off + 6] === c2 && bytes[off + 7] === c3) {
+          return true;
+        }
+        const size = ((bytes[off] << 24) | (bytes[off + 1] << 16) | (bytes[off + 2] << 8) | bytes[off + 3]) >>> 0;
+        if (size < 8) break;
+        off += size;
+      }
+      return false;
+    }
+
+    let linuxFftLoggedAttempt = false;
+    const linuxDecodeQueue = [];
+    let linuxDecodeInFlight = false;
+    let linuxDecodeTimer = null;
+
+    function pumpLinuxDecodeQueue() {
+      if (linuxDecodeInFlight || linuxDecodeTimer || !linuxDecodeQueue.length) return;
+      const item = linuxDecodeQueue.shift();
+      if (!item || item.shouldCancel?.()) {
+        pumpLinuxDecodeQueue();
+        return;
+      }
+      const curPos = audioEngine?.currentTime || 0;
+      if (item.startSec + 10 < curPos) {
+        pumpLinuxDecodeQueue();
+        return;
+      }
+      if (!getLinuxFftWorker()) return;
+      try {
+        if (!linuxDecodeCtx) {
+          const OfflineAC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+          if (OfflineAC) {
+            linuxDecodeCtx = new OfflineAC(1, 44100, 44100);
+          } else {
+            const AC = window.AudioContext || window.webkitAudioContext;
+            if (!AC) {
+              if (!linuxFftLoggedAttempt) { linuxFftLoggedAttempt = true; logD('Linux FFT: no AudioContext'); }
+              return;
+            }
+            linuxDecodeCtx = new AC();
+          }
+        }
+        const { initBytes, fragBytes, startSec, targetChunks, shouldCancel } = item;
+        const combined = new Uint8Array(initBytes.byteLength + fragBytes.byteLength);
+        combined.set(initBytes, 0);
+        combined.set(fragBytes, initBytes.byteLength);
+        if (!linuxFftLoggedAttempt) {
+          linuxFftLoggedAttempt = true;
+          logD(`Linux FFT attempting decodeAudioData: init=${initBytes.byteLength}B frag=${fragBytes.byteLength}B start=${startSec}`);
+        }
+        linuxDecodeInFlight = true;
+        const scheduleNext = () => {
+          linuxDecodeInFlight = false;
+          if (linuxDecodeQueue.length && !linuxDecodeTimer) {
+            linuxDecodeTimer = setTimeout(() => {
+              linuxDecodeTimer = null;
+              pumpLinuxDecodeQueue();
+            }, 28);
+          }
+        };
+        const onDecoded = (audioBuf) => {
+          scheduleNext();
+          if (shouldCancel?.()) return;
+          const pcm = new Float32Array(audioBuf.getChannelData(0));
+          const sr = audioBuf.sampleRate || 44100;
+          const dur = audioBuf.duration;
+          const worker = getLinuxFftWorker();
+          if (!worker) return;
+          const jobId = ++linuxFftJobId;
+          linuxFftCallbacks.set(jobId, (numFrames, data) => {
+            if (shouldCancel?.()) return;
+            targetChunks.push({ start: startSec, end: startSec + dur, numFrames, data });
+            if (targetChunks.length > 64) {
+              targetChunks.splice(0, targetChunks.length - 64);
+            }
+          });
+          worker.postMessage({ jobId, pcm, sr }, [pcm.buffer]);
+        };
+        const onFailed = (err) => {
+          scheduleNext();
+          if (!shouldCancel?.()) {
+            logD(`Linux FFT decodeAudioData failed at ${startSec}: ${err ? (err.message || err) : 'unknown'}`);
+          }
+        };
+        const p = linuxDecodeCtx.decodeAudioData(combined.buffer, onDecoded, onFailed);
+        if (p && typeof p.catch === 'function') p.catch(() => {});
+      } catch (e) {
+        linuxDecodeInFlight = false;
+        logD(`Linux FFT decode error: ${e ? (e.message || e) : 'unknown'}`);
+        pumpLinuxDecodeQueue();
+      }
+    }
+
+    function decodeLinuxFragmentSpectrum(initBytes, fragBytes, startSec, targetChunks = linuxSpectrumChunks, shouldCancel = null) {
+      if (!initBytes || !fragBytes || shouldCancel?.()) return;
+      if (targetChunks !== linuxSpectrumChunks) return;
+      if (linuxDecodeQueue.length >= 8) {
+        linuxDecodeQueue.shift();
+      }
+      linuxDecodeQueue.push({ initBytes, fragBytes, startSec, targetChunks, shouldCancel });
+      pumpLinuxDecodeQueue();
+    }
+
     function attachPlaybackHls(media, url, onFatal, onManifest = null) {
+      let targetChunks = null;
+      if (isPlatformLinux) {
+        targetChunks = [];
+        media._linuxSpectrumChunks = targetChunks;
+        if (media === audioEngine) linuxSpectrumChunks = targetChunks;
+      }
       const hls = new Hls({
         enableWorker: !isPlatformLinux,
         lowLatencyMode: false,
@@ -15673,6 +15945,52 @@
         fragLoadingRetryDelay: 500,
         levelLoadingMaxRetry: 3
       });
+      if (isPlatformLinux) {
+        let initBytes = null;
+        let loggedInit = false;
+        let hlsDisposed = false;
+        const pendingFrags = [];
+        const isCanceled = () => hlsDisposed || media._linuxSpectrumChunks !== targetChunks;
+        hls._linuxDispose = () => {
+          hlsDisposed = true;
+          pendingFrags.length = 0;
+        };
+        const flushPendingIfActive = () => {
+          if (isCanceled() || !initBytes || media !== audioEngine) return;
+          while (pendingFrags.length) {
+            const pf = pendingFrags.shift();
+            decodeLinuxFragmentSpectrum(initBytes, pf.bytes, pf.start, targetChunks, isCanceled);
+          }
+        };
+        hls._linuxFlushPending = flushPendingIfActive;
+        hls.on(Hls.Events.BUFFER_APPENDING, (_, data) => {
+          if (isCanceled()) return;
+          if (data?.type !== 'audio' && data?.type !== 'audiovideo') return;
+          const raw = data?.data;
+          if (!raw || raw.byteLength < 8) return;
+          const bytes = new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+          const tag = String.fromCharCode(bytes[4], bytes[5], bytes[6], bytes[7]);
+          if (tag === 'ftyp') {
+            initBytes = new Uint8Array(bytes);
+            if (!loggedInit) {
+              loggedInit = true;
+              logD(`Linux FFT initSegment (${initBytes.byteLength}B)`);
+            }
+            flushPendingIfActive();
+          } else if (hasMp4Box(bytes, 'moof')) {
+            const startSec = typeof data?.frag?.start === 'number'
+              ? data.frag.start
+              : (typeof data?.offset === 'number' ? data.offset : 0);
+            const copy = new Uint8Array(bytes);
+            if (initBytes && media === audioEngine) {
+              decodeLinuxFragmentSpectrum(initBytes, copy, startSec, targetChunks, isCanceled);
+            } else {
+              if (pendingFrags.length >= 4) pendingFrags.shift();
+              pendingFrags.push({ bytes: copy, start: startSec });
+            }
+          }
+        });
+      }
       if (onManifest) hls.on(Hls.Events.MANIFEST_PARSED, onManifest);
       hls.on(Hls.Events.ERROR, (_, data) => {
         const status = data?.response?.code;
@@ -15688,14 +16006,19 @@
     function handleActiveHlsFailure(track, hls, data) {
       if (hls !== currentHls) return;
       currentHls = null;
-      try { hls.destroy(); } catch (_) {}
+      releasePlaybackMedia(audioEngine, hls);
       handleTrackPlaybackFailure(track, 'hlsFatal:' + (data.type || 'unknown'));
     }
 
     function releasePlaybackMedia(media, hls) {
       if (hls) {
+        if (typeof hls._linuxDispose === 'function') {
+          try { hls._linuxDispose(); } catch (_) {}
+        }
         try { hls.destroy(); } catch (_) {}
       }
+      media._linuxSpectrumChunks = null;
+      if (media === audioEngine) linuxSpectrumChunks = [];
       media.pause();
       media.removeAttribute('src');
       media.load();
@@ -15725,7 +16048,7 @@
     function failPreparedTrack(prepared) {
       if (preparedNextTrack !== prepared || prepared.failed) return;
       prepared.failed = true;
-      if (prepared?.track?.id) invalidateStreamUrl(prepared.track.id);
+      if (prepared?.track?.id) invalidateStreamUrl(prepared.track);
       releasePlaybackMedia(prepared.audio, prepared.hls);
       prepared.hls = null;
     }
@@ -15742,16 +16065,22 @@
       preparedNextTrack = prepared;
       audio.volume = 0;
       try {
-        const info = getCachedStreamUrl(track.id) || await requestStreamUrl(track.id);
+        const info = getCachedStreamUrl(track) || await requestStreamUrl(track);
         if (preparedNextTrack !== prepared) return;
-        if (info) cacheStreamUrl(track.id, info);
+        if (info) cacheStreamUrl(track, info);
         const { url, hls } = streamDetails(info);
         if (!url) {
           failPreparedTrack(prepared);
           return;
         }
         prepared.url = url;
-        if (hls && !isPlatformLinux) {
+        if (isPlatformLinux) {
+          try {
+            audio.removeAttribute('crossOrigin');
+            audio.crossOrigin = null;
+          } catch (_) {}
+        }
+        if (hls) {
           if (!window.Hls || !Hls.isSupported()) {
             failPreparedTrack(prepared);
             return;
@@ -15792,7 +16121,7 @@
       const { buffered, currentTime } = prepared.audio;
       let bufferedThroughFade = false;
       for (let i = 0; i < buffered.length; i++) {
-        if (buffered.start(i) <= currentTime + 0.05 && buffered.end(i) >= currentTime + remaining) {
+        if (buffered.start(i) <= currentTime + 0.35 && buffered.end(i) >= currentTime + remaining) {
           bufferedThroughFade = true;
           break;
         }
@@ -15822,6 +16151,12 @@
       const startTime = incoming.currentTime;
       audioEngine = incoming;
       currentHls = prepared.hls;
+      if (isPlatformLinux) {
+        linuxSpectrumChunks = incoming._linuxSpectrumChunks || [];
+        if (typeof currentHls?._linuxFlushPending === 'function') {
+          currentHls._linuxFlushPending();
+        }
+      }
       const timer = setInterval(() => {
         const elapsed = incoming.currentTime - startTime;
         if (outgoing.ended || outgoing.paused || elapsed >= prepared.duration) {
@@ -15875,7 +16210,7 @@
         currentTrackIndex = index;
         const track = currentQueue[currentTrackIndex];
         if (!track) return;
-        if (!prepared) warmStreamUrl(track.id);
+        if (!prepared) warmStreamUrl(track);
         if (isShuffle && track.id != null) shufflePlayedTrackIds.add(String(track.id));
         playerSessionTrack = track;
         currentlyPlayingTrackId = track.id;
@@ -15942,12 +16277,12 @@
 
         if (!track.id) return;
 
-        let streamInfo = prepared?.url || getCachedStreamUrl(track.id);
+        let streamInfo = prepared?.url || getCachedStreamUrl(track);
         if (!streamInfo) {
           setPlayerLoading(true);
           try {
-            streamInfo = await requestStreamUrl(track.id);
-            if (streamInfo) cacheStreamUrl(track.id, streamInfo);
+            streamInfo = await requestStreamUrl(track);
+            if (streamInfo) cacheStreamUrl(track, streamInfo);
           } catch (resolveErr) {
             if (requestId !== currentPlayRequestId) return;
             const msg = resolveErr && resolveErr.message ? resolveErr.message : String(resolveErr || '');
@@ -16018,6 +16353,8 @@
             });
           });
         } else if (isPlatformLinux) {
+          audioEngine._linuxSpectrumChunks = null;
+          linuxSpectrumChunks = [];
           try {
             audioEngine.removeAttribute('crossOrigin');
             audioEngine.crossOrigin = null;
@@ -16069,10 +16406,11 @@
         logD(`playback failure #${attempts + 1} for track ${track.id} (${source})`);
 
         if (!noRetry && attempts < 2) {
+          if (playbackRetryTimers.has(track.id)) return;
           playbackFailures.set(track.id, attempts + 1);
           // A cached CDN link may be stale or the HLS session may be broken - start over
           // with a freshly resolved URL instead of dying on the same one.
-          invalidateStreamUrl(track.id);
+          invalidateStreamUrl(track);
           if (currentHls) {
             try {
               currentHls.destroy();
@@ -16378,179 +16716,23 @@
 
 
     onPlaybackAudio('play', () => {
-
-
-
-
-
-
-
       isPlaying = true;
-
-
-
-
-
-
-
       syncPlayPauseState(true);
-
-
-
-
-
-
-
+      if (typeof syncHomeFeedState === 'function') syncHomeFeedState(true);
       if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume().catch(console.warn);
-
-
-
-
-
-
-
-      playIcon.classList.add('hidden');
-
-
-
-
-
-
-
-      pauseIcon.classList.remove('hidden');
-
-
-
-
-
-
-
-      renderLikedTable();
-
-
-
-
-
-
-
-      renderSearchResults();
-
-
-
-
-
-
-
-      if (lastMixedData || allTracks.length > 0) renderHomeFeed(allTracks, lastMixedData);
-      if (typeof renderWaveTrackList === 'function' && isWaveActive) renderWaveTrackList();
-
-
-
-
-
-
-
       try { updatePlayerLikeState(); } catch (_) {}
-
-
-
-
-
-
-
     });
-
-
-
-
-
-
 
     onPlaybackAudio('pause', () => {
       if (!audioEngine.ended) {
         discardPreparedTrack();
         finishCrossfade();
       }
-
-
-
-
-
-
-
       isPlaying = false;
-
-
-
-
-
-
-
       syncPlayPauseState(false);
-
-
-
-
-
-
-
-        if (!isLoggingOut) saveSessionState();
-
-
-
-
-
-
-
-      playIcon.classList.remove('hidden');
-
-
-
-
-
-
-
-      pauseIcon.classList.add('hidden');
-
-
-
-
-
-
-
-      renderLikedTable();
-
-
-
-
-
-
-
-      renderSearchResults();
-
-
-
-
-
-
-
-      if (lastMixedData || allTracks.length > 0) renderHomeFeed(allTracks, lastMixedData);
-      if (typeof renderWaveTrackList === 'function' && isWaveActive) renderWaveTrackList();
-
-
-
-
-
-
-
+      if (typeof syncHomeFeedState === 'function') syncHomeFeedState(false);
+      if (!isLoggingOut) saveSessionState(true);
       try { updatePlayerLikeState(); } catch (_) {}
-
-
-
-
-
-
-
     });
 
 
@@ -16568,228 +16750,77 @@
 
 
     let lastSessionAutoSave = 0;
+    let endOfTrackWatchdog = null;
+    function clearEndOfTrackWatchdog() {
+      if (endOfTrackWatchdog) {
+        clearTimeout(endOfTrackWatchdog);
+        endOfTrackWatchdog = null;
+      }
+    }
+    function armEndOfTrackWatchdog() {
+      clearEndOfTrackWatchdog();
+      if (!isPlaying || audioEngine.paused || audioEngine.ended || !Number.isFinite(audioEngine.duration)) return;
+      const remaining = audioEngine.duration - audioEngine.currentTime;
+      if (audioEngine.duration <= 5 || remaining > 0.45) return;
+      const watchedEngine = audioEngine;
+      const watchedRequestId = currentPlayRequestId;
+      const watchedTime = audioEngine.currentTime;
+      endOfTrackWatchdog = setTimeout(() => {
+        endOfTrackWatchdog = null;
+        if (watchedEngine !== audioEngine || watchedRequestId !== currentPlayRequestId) return;
+        if (!isPlaying || watchedEngine.paused || watchedEngine.ended) return;
+        if (Math.abs(watchedEngine.currentTime - watchedTime) < 0.05
+          && (watchedEngine.duration - watchedEngine.currentTime) <= 0.45) {
+          logD('endOfTrackWatchdog: track stalled at end, forcing ended');
+          watchedEngine.dispatchEvent(new Event('ended'));
+        }
+      }, 900);
+    }
+    let lastTimeElapsedText = '';
     onPlaybackAudio('timeupdate', () => {
       maybeCrossfade();
+      armEndOfTrackWatchdog();
       const now = Date.now();
-      if (now - lastSessionAutoSave > 5000 && isPlaying) {
+      if (now - lastSessionAutoSave >= 25000 && isPlaying) {
         lastSessionAutoSave = now;
         saveSessionState(false);
       }
 
-
-
-
-
-
-
       if (audioEngine.duration) {
-
-
-
-
-
-
-
         const curStr = formatTime(audioEngine.currentTime);
-
-
-
-
-
-
-
-        timeElapsed.textContent = curStr;
-
-
-
-
-
-
-
         const pct = (audioEngine.currentTime / audioEngine.duration) * 100;
+        const timeChanged = curStr !== lastTimeElapsedText;
+        if (timeChanged) lastTimeElapsedText = curStr;
 
-
-
-
-
-
-
-        // Periodic session position auto-save every 4 seconds
-
-
-
-
-
-
-
-        const nowSec = Math.floor(audioEngine.currentTime);
-
-
-
-
-
-
-
-        if (Math.abs(nowSec - lastSavedTime) >= 4) {
-
-
-
-
-
-
-
-          lastSavedTime = nowSec;
-
-
-
-
-
-
-
-          saveSessionState();
-
-
-
-
-
-
-
+        if (!isDraggingSeek) {
+          if (timeChanged) timeElapsed.textContent = curStr;
+          progressBarFill.style.width = `${pct}%`;
         }
 
-
-
-
-
-
-
-        progressBarFill.style.width = `${pct}%`;
-
-
-
-
-
-
-
-        // Update Fullscreen Immersive view progress
-
-
-
-
-
-
-
-        const immFill = document.getElementById('immersive-progress-fill');
-
-
-
-
-
-
-
-        if (immFill) immFill.style.width = `${pct}%`;
-
-
-
-
-
-
-
-        const immElapsed = document.getElementById('immersive-time-elapsed');
-
-
-
-
-
-
-
-        if (immElapsed) immElapsed.textContent = curStr;
-
-
-
-
-
-
-
-        // Update OBS preview progress
-
-
-
-
-
-
-
-        const obsFill = document.getElementById('obs-preview-progress-fill');
-
-
-
-
-
-
-
-        if (obsFill) obsFill.style.width = `${pct}%`;
-
-
-
-
-
-
-
-        const obsTime = document.getElementById('obs-preview-time');
-
-
-
-
-
-
-
-        if (obsTime) obsTime.textContent = `${curStr} / ${formatTime(audioEngine.duration)}`;
-
-
-
-
-
-
-
-        // Direct audio clock trigger for teleprompter sync
-
-
-
-
-
-
-
-        if (currentParsedLyrics && currentParsedLyrics.length > 0) {
-
-
-
-
-
-
-
+        const immViewEl = document.getElementById('immersive-player-view');
+        const immOpen = Boolean(immViewEl && !immViewEl.classList.contains('translate-y-full'));
+        if (immOpen && !isDraggingSeek) {
+          const immFill = document.getElementById('immersive-progress-fill');
+          if (immFill) immFill.style.width = `${pct}%`;
+          if (timeChanged) {
+            const immElapsed = document.getElementById('immersive-time-elapsed');
+            if (immElapsed) immElapsed.textContent = curStr;
+          }
+        }
+
+        if (obsModal && !obsModal.classList.contains('hidden')) {
+          const obsFill = document.getElementById('obs-preview-progress-fill');
+          if (obsFill) obsFill.style.width = `${pct}%`;
+          if (timeChanged) {
+            const obsTime = document.getElementById('obs-preview-time');
+            if (obsTime) obsTime.textContent = `${curStr} / ${formatTime(audioEngine.duration)}`;
+          }
+        }
+
+        if (immOpen && currentParsedLyrics && currentParsedLyrics.length > 0) {
           updateLyricsSync();
-
-
-
-
-
-
-
         }
-
-
-
-
-
-
-
       }
-
-
-
-
-
-
-
     });
 
 
@@ -16847,6 +16878,7 @@
 
 
     onPlaybackAudio('ended', () => {
+      clearEndOfTrackWatchdog();
       finishCrossfade();
       if (repeatMode === 'one' || isRepeat) {
         audioEngine.currentTime = 0;
@@ -16870,215 +16902,7 @@
 
 
 
-    // Seek Bar Scrub & Drag
-
-
-
-
-
-
-
-    let isProgressDragging = false;
-
-
-
-
-
-
-
-    function applyProgressScrub(e) {
-
-
-
-
-
-
-
-      if (audioEngine.duration) {
-
-
-
-
-
-
-
-        const rect = progressBarBg.getBoundingClientRect();
-
-
-
-
-
-
-
-        const pos = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-
-
-
-
-
-
-
-        progressBarFill.style.width = (pos * 100) + '%';
-
-
-
-
-
-
-
-        timeElapsed.textContent = formatTime(pos * audioEngine.duration);
-
-
-
-
-
-
-
-        audioEngine.currentTime = pos * audioEngine.duration;
-
-
-
-
-
-
-
-      }
-
-
-
-
-
-
-
-    }
-
-
-
-
-
-
-
-    progressBarBg.addEventListener('pointerdown', (e) => {
-
-
-
-
-
-
-
-      isProgressDragging = true;
-
-
-
-
-
-
-
-      try { progressBarBg.setPointerCapture(e.pointerId); } catch (_) {}
-
-
-
-
-
-
-
-      applyProgressScrub(e);
-
-
-
-
-
-
-
-    });
-
-
-
-
-
-
-
-    progressBarBg.addEventListener('pointermove', (e) => {
-
-
-
-
-
-
-
-      if (isProgressDragging) applyProgressScrub(e);
-
-
-
-
-
-
-
-    });
-
-
-
-
-
-
-
-    const stopProgressDrag = (e) => {
-
-
-
-
-
-
-
-      if (isProgressDragging) {
-
-
-
-
-
-
-
-        isProgressDragging = false;
-
-
-
-
-
-
-
-        try { progressBarBg.releasePointerCapture(e.pointerId); } catch (_) {}
-
-
-
-
-
-
-
-      }
-
-
-
-
-
-
-
-    };
-
-
-
-
-
-
-
-    progressBarBg.addEventListener('pointerup', stopProgressDrag);
-
-
-
-
-
-
-
-    progressBarBg.addEventListener('pointercancel', stopProgressDrag);
+    // Progress bar scrubbing is wired once via bindSensitiveScrubber below.
 
 
 
@@ -17275,38 +17099,12 @@
 
 
 
-      if (val === 0) {
-
-
-
-
-
-
-
-        if (volumeIconBtn) volumeIconBtn.innerHTML = volMutedSvg;
-
-
-
-
-
-
-
-      } else {
-
-
-
-
-
-
-
-        if (volumeIconBtn) volumeIconBtn.innerHTML = volNormalSvg;
-
-
-
-
-
-
-
+      if (volumeIconBtn) {
+        const nextMuted = val === 0 ? '1' : '0';
+        if (volumeIconBtn.dataset.muted !== nextMuted) {
+          volumeIconBtn.dataset.muted = nextMuted;
+          volumeIconBtn.innerHTML = val === 0 ? volMutedSvg : volNormalSvg;
+        }
       }
 
 
@@ -17565,12 +17363,19 @@
 
     function syncPlayPauseState(playing) {
       syncProfileFavoriteCards(playing);
-      if (typeof syncWavePlayButton === 'function') syncWavePlayButton(playing);
-      if (typeof renderWaveTrackList === 'function' && isWaveActive) renderWaveTrackList();
+      if (typeof syncWavePlayButton === 'function') {
+        syncWavePlayButton(Boolean(playing && isWaveActive && currentStationUrn === "my_wave"));
+      }
+      if (typeof syncWaveTrackListState === 'function' && isWaveActive) {
+        syncWaveTrackListState(playing);
+      } else if (typeof renderWaveTrackList === 'function' && isWaveActive) {
+        renderWaveTrackList();
+      }
       if (typeof syncArtistAlbumsState === 'function') syncArtistAlbumsState(playing);
       if (typeof syncArtistTracksState === 'function') syncArtistTracksState(playing);
       if (typeof syncLikedTracksState === 'function') syncLikedTracksState(playing);
       if (typeof syncSearchResultsState === 'function') syncSearchResultsState(playing);
+      if (typeof syncHomeFeedState === 'function') syncHomeFeedState(playing);
       const pIcon = document.getElementById('play-icon');
       const sIcon = document.getElementById('pause-icon');
       const immPlay = document.getElementById('immersive-play-icon');
@@ -18006,430 +17811,86 @@
 
       likedTable.innerHTML = '';
 
-
-
-
-
-
-
-      const likedTracks = allTracks.filter(t => t.liked !== false);
-
-
-
-
-
-
-
-      document.getElementById('lib-count-text').textContent = `${likedTracks.length} треков`;
-
-
-
-
-
-
-
-      document.getElementById('quick-liked-subtitle').textContent = `${likedTracks.length} треков • Открыть вкладку`;
-
-
-
-
-
-
-
-      document.getElementById('profile-likes-stat').textContent = likedTracks.length;
-
-
-
-
-
-
-
-      if (likedTracks.length === 0) {
-
-
-
-
-
-
-
-        likedTable.innerHTML = `
-
-
-
-
-
-
-
-          <div class="flex flex-col items-center justify-center py-20 text-center col-span-full">
-
-
-
-
-
-
-
-            <div class="w-14 h-14 rounded-2xl bg-white/5 border border-white/10 flex items-center justify-center text-2xl mb-3 text-neutral-500">
-
-
-
-
-
-
-
-              🖤
-
-
-
-
-
-
-
-            </div>
-
-
-
-
-
-
-
-            <div class="text-sm font-semibold text-white mb-1">Медиатека пуста</div>
-
-
-
-
-
-
-
-            <div class="text-xs text-neutral-400 max-w-sm mb-4">Вы вышли из аккаунта. Войдите через Настройки, чтобы синхронизировать свои треки</div>
-
-
-
-
-
-
-
-            <button onclick="switchTab('tab-settings')" class="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs text-white font-medium transition-colors cursor-pointer border border-white/10">
-
-
-
-
-
-
-
-              Войти в аккаунт
-
-
-
-
-
-
-
-            </button>
-
-
-
-
-
-
-
-          </div>
-
-
-
-
-
-
-
-        `;
-
-
-
-
-
-
-
-        return;
-
-
-
-
-
-
-
-      }
-
-
-
-
-
-
-
-      likedTracks.forEach((t, i) => {
-
-
-
-
-
-
-
-        const row = document.createElement('div');
-
-
-
-
-
-
-
-        const isCurrent = currentQueue[currentTrackIndex] && String(currentQueue[currentTrackIndex].id) === String(t.id);
-
-
-
-
-
-
-
-        const isThisPlaying = isCurrent && isPlaying;
-
-
-
-
-
-
-
-        row.className = `liked-track-row grid grid-cols-[40px_1fr_90px_60px] gap-4 items-center px-4 py-2.5 rounded-xl hover:bg-white/5 cursor-pointer transition-colors group ${isCurrent ? 'bg-white/[0.08]' : ''}`;
-        row.dataset.trackId = String(t.id);
-        row.dataset.index = String(i);
-
-        row.innerHTML = `
-
-
-
-
-
-
-
-          <div class="liked-row-num text-center text-xs flex items-center justify-center" data-state="${isThisPlaying ? 'playing' : isCurrent ? 'paused' : 'idle'}">
-
-
-
-
-
-
-
-            ${likedRowIcon(i, isCurrent, isThisPlaying)}
-
-
-
-
-
-
-
-          </div>
-
-
-
-
-
-
-
-          <div class="flex items-center gap-3 overflow-hidden">
-
-
-
-
-
-
-
-            <img loading="lazy" decoding="async" width="40" height="40" src="${escapeMarkup(t.cover || DEFAULT_COVER)}" onerror="this.onerror=null; this.src=DEFAULT_COVER;" class="w-10 h-10 rounded-lg object-cover shrink-0 border border-white/5">
-
-
-
-
-
-
-
-            <div class="truncate">
-
-
-
-
-
-
-
-              <div class="liked-row-title text-xs font-semibold truncate ${isCurrent ? 'text-rose-400' : 'text-white group-hover:text-rose-300'}" style="${isCurrent ? 'color: var(--accent);' : ''}">${escapeMarkup(t.title)}</div>
-
-
-
-
-
-
-
-              <div class="text-[11px] text-neutral-400 truncate">${escapeMarkup(t.artist)}</div>
-
-
-
-
-
-
-
-            </div>
-
-
-
-
-
-
-
-          </div>
-
-
-
-
-
-
-
-          <div class="text-right text-xs font-mono text-neutral-400">${escapeMarkup(t.duration)}</div>
-
-
-
-
-
-
-
-          <div class="flex justify-center">
-
-
-
-
-
-
-
-            <button class="table-like-btn p-1 hover:scale-125 active:scale-75 transition-transform cursor-pointer" style="color: var(--accent);" data-id="${escapeMarkup(t.id)}" title="Удалить из любимых">
-
-
-
-
-
-
-
-              <svg class="w-4 h-4 fill-current" viewBox="0 0 24 24"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>
-
-
-
-
-
-
-
-            </button>
-
-
-
-
-
-
-
-          </div>
-
-
-
-
-
-
-
-        `;
-
-
-
-
-
-
-
-        row.addEventListener('click', (e) => {
-
-
-
-
-
-
-
-          if (e.target.closest('.table-like-btn')) return;
-
-
-
-
-
-
-
+      if (!likedTable._delegatedBound) {
+        likedTable._delegatedBound = true;
+        likedTable.addEventListener('click', (e) => {
+          const likeBtn = e.target.closest('.table-like-btn');
+          if (likeBtn) {
+            e.stopPropagation();
+            const row = likeBtn.closest('.liked-track-row');
+            const idx = row ? parseInt(row.dataset.index, 10) : -1;
+            const tracks = likedTable._renderedTracks || [];
+            const track = tracks[idx];
+            if (track) toggleLike(track.id, track);
+            return;
+          }
+          const row = e.target.closest('.liked-track-row');
+          if (!row) return;
+          const idx = parseInt(row.dataset.index, 10);
+          const tracks = likedTable._renderedTracks || [];
+          const t = tracks[idx];
+          if (!t) return;
           const isNowCurrent = Boolean(currentlyPlayingTrackId && String(currentlyPlayingTrackId) === String(t.id));
           if (isNowCurrent) {
             togglePlay();
           } else {
-            playTrack(i, likedTracks);
+            playTrack(idx, tracks);
           }
-
-
-
-
-
-
-
         });
+      }
 
+      const likedTracks = allTracks.filter(t => t.liked !== false);
+      likedTable._renderedTracks = likedTracks;
 
+      document.getElementById('lib-count-text').textContent = `${likedTracks.length} треков`;
+      document.getElementById('quick-liked-subtitle').textContent = `${likedTracks.length} треков • Открыть вкладку`;
+      document.getElementById('profile-likes-stat').textContent = likedTracks.length;
 
+      if (likedTracks.length === 0) {
+        likedTable.innerHTML = `
+          <div class="flex flex-col items-center justify-center py-20 text-center col-span-full">
+            <div class="w-14 h-14 rounded-2xl bg-white/5 border border-white/10 flex items-center justify-center text-2xl mb-3 text-neutral-500">
+              🖤
+            </div>
+            <div class="text-sm font-semibold text-white mb-1">Медиатека пуста</div>
+            <div class="text-xs text-neutral-400 max-w-sm mb-4">Вы вышли из аккаунта. Войдите через Настройки, чтобы синхронизировать свои треки</div>
+            <button onclick="switchTab('tab-settings')" class="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs text-white font-medium transition-colors cursor-pointer border border-white/10">
+              Войти в аккаунт
+            </button>
+          </div>
+        `;
+        return;
+      }
 
-
-
-
-        const tableLikeBtn = row.querySelector('.table-like-btn');
-
-
-
-
-
-
-
-        tableLikeBtn.addEventListener('click', (e) => {
-
-
-
-
-
-
-
-          e.stopPropagation();
-
-
-
-
-
-
-
-          toggleLike(t.id, t);
-
-
-
-
-
-
-
-        });
-
-
-
-
-
-
-
-        likedTable.appendChild(row);
-
-
-
-
-
-
-
+      const frag = document.createDocumentFragment();
+      likedTracks.forEach((t, i) => {
+        const row = document.createElement('div');
+        const isCurrent = currentQueue[currentTrackIndex] && String(currentQueue[currentTrackIndex].id) === String(t.id);
+        const isThisPlaying = isCurrent && isPlaying;
+        row.className = `liked-track-row grid grid-cols-[40px_1fr_90px_60px] gap-4 items-center px-4 py-2.5 rounded-xl hover:bg-white/5 cursor-pointer transition-colors group ${isCurrent ? 'bg-white/[0.08]' : ''}`;
+        row.dataset.trackId = String(t.id);
+        row.dataset.index = String(i);
+        row.innerHTML = `
+          <div class="liked-row-num text-center text-xs flex items-center justify-center" data-state="${isThisPlaying ? 'playing' : isCurrent ? 'paused' : 'idle'}">
+            ${likedRowIcon(i, isCurrent, isThisPlaying)}
+          </div>
+          <div class="flex items-center gap-3 overflow-hidden">
+            <img loading="lazy" decoding="async" width="40" height="40" src="${escapeMarkup(t.cover || DEFAULT_COVER)}" onerror="this.onerror=null; this.src=DEFAULT_COVER;" class="w-10 h-10 rounded-lg object-cover shrink-0 border border-white/5">
+            <div class="truncate">
+              <div class="liked-row-title text-xs font-semibold truncate ${isCurrent ? 'text-rose-400' : 'text-white group-hover:text-rose-300'}" style="${isCurrent ? 'color: var(--accent);' : ''}">${escapeMarkup(t.title)}</div>
+              <div class="text-[11px] text-neutral-400 truncate">${escapeMarkup(t.artist)}</div>
+            </div>
+          </div>
+          <div class="text-right text-xs font-mono text-neutral-400">${escapeMarkup(t.duration)}</div>
+          <div class="flex justify-center">
+            <button class="table-like-btn p-1 hover:scale-125 active:scale-75 transition-transform cursor-pointer" style="color: var(--accent);" data-id="${escapeMarkup(t.id)}" title="Удалить из любимых">
+              <svg class="w-4 h-4 fill-current" viewBox="0 0 24 24"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>
+            </button>
+          </div>
+        `;
+        frag.appendChild(row);
       });
+      likedTable.appendChild(frag);
 
 
 
@@ -18449,12 +17910,11 @@
         const rowIdx = parseInt(row.dataset.index, 10);
         const isCurrent = Boolean(currentId && rowId && currentId === rowId);
         const isThisPlaying = isCurrent && playing;
+        const state = isThisPlaying ? 'playing' : isCurrent ? 'paused' : 'idle';
+        if (row.dataset.state === state) return;
+        row.dataset.state = state;
 
-        if (isCurrent) {
-          row.classList.add('bg-white/[0.08]');
-        } else {
-          row.classList.remove('bg-white/[0.08]');
-        }
+        row.classList.toggle('bg-white/[0.08]', isCurrent);
 
         const titleEl = row.querySelector('.liked-row-title');
         if (titleEl) {
@@ -18470,7 +17930,6 @@
         }
 
         const numCol = row.querySelector('.liked-row-num');
-        const state = isThisPlaying ? 'playing' : isCurrent ? 'paused' : 'idle';
         if (numCol && numCol.dataset.state !== state) {
           numCol.dataset.state = state;
           numCol.innerHTML = likedRowIcon(rowIdx, isCurrent, isThisPlaying);
@@ -19030,14 +18489,30 @@
 
 
 
+      if (searchResultsList && !searchResultsList._delegatedBound) {
+        searchResultsList._delegatedBound = true;
+        searchResultsList.addEventListener('click', (e) => {
+          const item = e.target.closest('.search-track-item');
+          if (!item) return;
+          const idx = parseInt(item.dataset.index, 10);
+          const t = currentSearchResults?.[idx];
+          if (!t) return;
+          if (e.target.closest('.search-like-btn')) {
+            e.stopPropagation();
+            toggleLike(t);
+            return;
+          }
+          const isNowCurrent = Boolean(currentlyPlayingTrackId && String(currentlyPlayingTrackId) === String(t.id));
+          if (isNowCurrent) {
+            togglePlay();
+            return;
+          }
+          playTrack(idx, currentSearchResults);
+        });
+      }
+
+      const searchFrag = document.createDocumentFragment();
       currentSearchResults.forEach((t, idx) => {
-
-
-
-
-
-
-
         const item = document.createElement('div');
 
 
@@ -19169,70 +18644,19 @@
         item.className = `search-track-item flex items-center justify-between p-2.5 rounded-xl hover:bg-white/5 cursor-pointer transition-colors group ${isCurrent ? 'bg-white/[0.08]' : ''}`;
         item.dataset.trackId = String(t.id);
         item.dataset.index = String(idx);
-
-
-
-
-
-
-
-        
-
-
-
-
-
-
+        item.dataset.provider = p;
+        item.dataset.title = String(t.title || '');
+        item.dataset.artist = String(t.artist || '');
+        item.dataset.durationMs = String(t.duration_ms || 0);
 
         const playBtnHtml = isThisPlaying
-
-
-
-
-
-
-
-          ? `<button class="search-play-btn is-playing w-8 h-8 rounded-full flex items-center justify-center transition-all shadow-md bg-white hover:scale-105 active:scale-95" title="Пауза">
-
-
-
-
-
-
-
+          ? `<button class="search-play-btn is-playing w-8 h-8 rounded-full flex items-center justify-center transition-all shadow-md bg-white hover:scale-105 active:scale-95" data-state="playing" title="Пауза">
                <svg class="w-3.5 h-3.5" viewBox="0 0 24 24"><path fill="#0d0c13" d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>
-
-
-
-
-
-
-
              </button>`
-
-
-
-
-
-
-
-          : `<button class="search-play-btn w-8 h-8 rounded-full bg-white/10 group-hover:bg-white/20 text-white flex items-center justify-center transition-all opacity-0 group-hover:opacity-100 hover:scale-105 active:scale-95" title="Слушать">
-
-
-
-
-
-
-
+          : `<button class="search-play-btn w-8 h-8 rounded-full bg-white/10 group-hover:bg-white/20 text-white flex items-center justify-center transition-all opacity-0 group-hover:opacity-100 hover:scale-105 active:scale-95" data-state="idle" title="Слушать">
                <svg class="w-3.5 h-3.5 fill-current ml-0.5" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
-
-
-
-
-
-
-
              </button>`;
+        const likeShadow = !isPlatformLinux ? ` filter: drop-shadow(0 0 5px ${accent}66);` : '';
 
 
 
@@ -19264,7 +18688,7 @@
 
 
 
-              <img src="${escapeMarkup(t.cover || DEFAULT_COVER)}" onerror="this.onerror=null; this.src=DEFAULT_COVER;" class="w-full h-full object-cover">
+              <img loading="lazy" decoding="async" src="${escapeMarkup(t.cover || DEFAULT_COVER)}" onerror="this.onerror=null; this.src=DEFAULT_COVER;" class="w-full h-full object-cover">
 
 
 
@@ -19296,7 +18720,7 @@
 
 
 
-                <span class="text-xs font-semibold ${isCurrent ? 'text-rose-400' : 'text-white group-hover:text-white'} truncate" style="${isCurrent ? 'color: var(--accent);' : ''}">${escapeMarkup(t.title || 'Untitled Track')}</span>
+                <span class="search-track-title text-xs font-semibold ${isCurrent ? 'text-rose-400' : 'text-white group-hover:text-white'} truncate" style="${isCurrent ? 'color: var(--accent);' : ''}">${escapeMarkup(t.title || 'Untitled Track')}</span>
 
 
 
@@ -19360,139 +18784,15 @@
 
 
 
-            <button class="search-like-btn p-1.5 transition-transform hover:scale-125 active:scale-75 cursor-pointer select-none" title="Нравится" style="${isLiked ? `color: ${accent}; filter: drop-shadow(0 0 5px ${accent}66);` : 'color: rgba(255,255,255,0.2);'}">
-
-
-
-
-
-
-
+            <button class="search-like-btn p-1.5 transition-transform hover:scale-125 active:scale-75 cursor-pointer select-none" title="Нравится" style="${isLiked ? `color: ${accent};${likeShadow}` : 'color: rgba(255,255,255,0.2);'}">
               <svg class="w-4 h-4 fill-current" viewBox="0 0 24 24"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>
-
-
-
-
-
-
-
             </button>
-
-
-
-
-
-
-
             ${playBtnHtml}
-
-
-
-
-
-
-
           </div>
-
-
-
-
-
-
-
         `;
-
-
-
-
-
-
-
-        item.addEventListener('click', (e) => {
-
-
-
-
-
-
-
-          if (e.target.closest('.search-like-btn')) {
-
-
-
-
-
-
-
-            e.stopPropagation();
-
-
-
-
-
-
-
-            toggleLike(t);
-
-
-
-
-
-
-
-            return;
-
-
-
-
-
-
-
-          }
-
-
-
-
-
-
-
-          const isNowCurrent = Boolean(currentlyPlayingTrackId && String(currentlyPlayingTrackId) === String(t.id));
-          if (isNowCurrent) {
-            togglePlay();
-            return;
-          }
-          playTrack(idx, currentSearchResults);
-
-
-
-
-
-
-
-        });
-
-
-
-
-
-
-
-        searchResultsList.appendChild(item);
-
-
-
-
-
-
-
+        searchFrag.appendChild(item);
       });
-
-
-
-
-
-
-
+      searchResultsList.appendChild(searchFrag);
     }
     function syncSearchResultsState(playing = isPlaying) {
       const container = document.getElementById('search-results-list');
@@ -19503,10 +18803,33 @@
       rows.forEach(row => {
         const rowId = row.dataset.trackId;
         const isCurrent = Boolean(currentId && rowId && currentId === rowId);
-        if (isCurrent) {
-          row.classList.add('bg-white/[0.08]');
-        } else {
-          row.classList.remove('bg-white/[0.08]');
+        const isThisPlaying = isCurrent && playing;
+        const rowState = isThisPlaying ? 'playing' : isCurrent ? 'paused' : 'idle';
+        if (row.dataset.state === rowState) return;
+        row.dataset.state = rowState;
+        row.classList.toggle('bg-white/[0.08]', isCurrent);
+        const titleEl = row.querySelector('.search-track-title');
+        if (titleEl) {
+          titleEl.classList.toggle('text-rose-400', isCurrent);
+          titleEl.classList.toggle('text-white', !isCurrent);
+          titleEl.classList.toggle('group-hover:text-white', !isCurrent);
+          titleEl.style.color = isCurrent ? 'var(--accent)' : '';
+        }
+        const btn = row.querySelector('.search-play-btn');
+        if (btn) {
+          const nextState = isThisPlaying ? 'playing' : 'idle';
+          if (btn.dataset.state !== nextState) {
+            btn.dataset.state = nextState;
+            if (isThisPlaying) {
+              btn.className = 'search-play-btn is-playing w-8 h-8 rounded-full flex items-center justify-center transition-all shadow-md bg-white hover:scale-105 active:scale-95';
+              btn.title = 'Пауза';
+              btn.innerHTML = `<svg class="w-3.5 h-3.5" viewBox="0 0 24 24"><path fill="#0d0c13" d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>`;
+            } else {
+              btn.className = 'search-play-btn w-8 h-8 rounded-full bg-white/10 group-hover:bg-white/20 text-white flex items-center justify-center transition-all opacity-0 group-hover:opacity-100 hover:scale-105 active:scale-95';
+              btn.title = 'Слушать';
+              btn.innerHTML = `<svg class="w-3.5 h-3.5 fill-current ml-0.5" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>`;
+            }
+          }
         }
       });
     }
@@ -20447,6 +19770,61 @@
       }
     }
 
+    function waveRowIconHtml(idx, wt, isCurrent, isThisPlaying, isLight) {
+      if (isThisPlaying) {
+        return `<span class="w-6 h-6 rounded-lg text-white flex items-center justify-center shadow-md shrink-0" style="background: ${wt.activeTrackBtn}; color: ${wt.activeTrackBtnText};">
+               <svg class="w-3.5 h-3.5 fill-current" viewBox="0 0 24 24">
+                 <rect x="6.5" y="5" width="3.5" height="14" rx="1.5"/>
+                 <rect x="14" y="5" width="3.5" height="14" rx="1.5"/>
+               </svg>
+             </span>`;
+      }
+      if (isCurrent) {
+        return `<span class="w-6 h-6 rounded-lg flex items-center justify-center shrink-0" style="background: ${wt.inactiveChipBg}; color: ${wt.activeTrackTitle}; border: 1px solid ${wt.activeTrackBorder};">
+                 <svg class="w-3.5 h-3.5 fill-current ml-0.5" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
+               </span>`;
+      }
+      return `<span class="w-6 text-center text-xs ${isLight ? 'text-slate-400' : 'text-neutral-500'} font-mono group-hover:hidden shrink-0">${idx + 1}</span>
+               <span class="w-6 h-6 rounded-lg ${isLight ? 'bg-slate-200 text-slate-800 hover:bg-slate-300' : 'bg-white/10 text-white hover:bg-white/20'} hidden group-hover:flex items-center justify-center shrink-0 transition-all">
+                 <svg class="w-3.5 h-3.5 fill-current ml-0.5" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
+               </span>`;
+    }
+
+    function syncWaveTrackListState(playing = isPlaying) {
+      const container = document.getElementById('wave-track-list');
+      if (!container || !isWaveActive || currentStationUrn !== "my_wave" || !currentQueue || currentQueue.length === 0) return;
+      const rows = container.querySelectorAll('.wave-track-item');
+      if (rows.length !== currentQueue.length) {
+        renderWaveTrackList(false);
+        return;
+      }
+      const wt = waveThemes[currentThemeKey || 'wine'] || waveThemes.wine;
+      const isLight = document.documentElement.classList.contains('light');
+      const idleClass = `wave-track-item flex items-center justify-between p-2.5 rounded-xl cursor-pointer group transition-all select-none ${isLight ? 'hover:bg-slate-100 text-slate-700' : 'hover:bg-white/5 text-neutral-300'}`;
+      const activeClass = 'wave-track-item flex items-center justify-between p-2.5 rounded-xl cursor-pointer group transition-all select-none font-medium shadow-sm';
+      rows.forEach(row => {
+        const idx = parseInt(row.dataset.index, 10);
+        const isCurrent = currentTrackIndex === idx;
+        const isThisPlaying = isCurrent && playing;
+        const nextState = isThisPlaying ? 'playing' : isCurrent ? 'paused' : 'idle';
+        if (row.dataset.state === nextState) return;
+        row.dataset.state = nextState;
+        row.className = isCurrent ? activeClass : idleClass;
+        row.style.background = isCurrent ? wt.activeTrackBg : '';
+        row.style.borderColor = isCurrent ? wt.activeTrackBorder : '';
+        row.style.borderWidth = isCurrent ? '1px' : '';
+        row.style.borderStyle = isCurrent ? 'solid' : '';
+        row.style.boxShadow = isCurrent ? wt.activeTrackShadow : '';
+        const iconCol = row.querySelector('.wave-track-icon');
+        if (iconCol) iconCol.innerHTML = waveRowIconHtml(idx, wt, isCurrent, isThisPlaying, isLight);
+        const titleEl = row.querySelector('.wave-track-title');
+        if (titleEl) {
+          titleEl.style.color = isCurrent ? wt.activeTrackTitle : '';
+          titleEl.style.fontWeight = isCurrent ? 'bold' : '';
+        }
+      });
+    }
+
     function renderWaveTrackList(animateRefresh = false) {
       const container = document.getElementById('wave-track-list');
       const countEl = document.getElementById('wave-queue-count');
@@ -20465,18 +19843,48 @@
         return;
       }
 
+      if (!container._delegatedBound) {
+        container._delegatedBound = true;
+        container.addEventListener('click', (e) => {
+          const row = e.target.closest('.wave-track-item');
+          if (!row) return;
+          const idx = parseInt(row.dataset.index, 10);
+          const t = currentQueue?.[idx];
+          if (!t) return;
+          if (e.target.closest('.wave-track-dislike-btn')) {
+            e.stopPropagation();
+            dislikeTrack(t);
+            return;
+          }
+          if (e.target.closest('.wave-track-like-btn')) {
+            e.stopPropagation();
+            toggleLike(t);
+            return;
+          }
+          if (currentTrackIndex === idx) {
+            togglePlay();
+          } else {
+            playTrack(idx);
+          }
+        });
+      }
+
       if (countEl) countEl.textContent = `${currentQueue.length} треков в потоке`;
       container.innerHTML = '';
+      const frag = document.createDocumentFragment();
 
       currentQueue.forEach((t, idx) => {
         const isCurrent = currentTrackIndex === idx;
         const isThisPlaying = isCurrent && isPlaying;
         const row = document.createElement('div');
-        row.className = `flex items-center justify-between p-2.5 rounded-xl cursor-pointer group transition-all select-none ${
+        row.className = `wave-track-item flex items-center justify-between p-2.5 rounded-xl cursor-pointer group transition-all select-none ${
           isCurrent 
             ? 'font-medium shadow-sm' 
             : (isLight ? 'hover:bg-slate-100 text-slate-700' : 'hover:bg-white/5 text-neutral-300')
         }`;
+        row.dataset.index = String(idx);
+        row.dataset.trackId = String(t.id);
+        row.dataset.state = isThisPlaying ? 'playing' : isCurrent ? 'paused' : 'idle';
 
         if (isCurrent) {
           row.style.background = wt.activeTrackBg;
@@ -20486,30 +19894,16 @@
           row.style.boxShadow = wt.activeTrackShadow;
         }
 
-        const iconHtml = isThisPlaying
-          ? `<span class="w-6 h-6 rounded-lg text-white flex items-center justify-center shadow-md shrink-0" style="background: ${wt.activeTrackBtn}; color: ${wt.activeTrackBtnText};">
-               <svg class="w-3.5 h-3.5 fill-current" viewBox="0 0 24 24">
-                 <rect x="6.5" y="5" width="3.5" height="14" rx="1.5"/>
-                 <rect x="14" y="5" width="3.5" height="14" rx="1.5"/>
-               </svg>
-             </span>`
-          : isCurrent
-            ? `<span class="w-6 h-6 rounded-lg flex items-center justify-center shrink-0" style="background: ${wt.inactiveChipBg}; color: ${wt.activeTrackTitle}; border: 1px solid ${wt.activeTrackBorder};">
-                 <svg class="w-3.5 h-3.5 fill-current ml-0.5" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
-               </span>`
-            : `<span class="w-6 text-center text-xs ${isLight ? 'text-slate-400' : 'text-neutral-500'} font-mono group-hover:hidden shrink-0">${idx + 1}</span>
-               <span class="w-6 h-6 rounded-lg ${isLight ? 'bg-slate-200 text-slate-800 hover:bg-slate-300' : 'bg-white/10 text-white hover:bg-white/20'} hidden group-hover:flex items-center justify-center shrink-0 transition-all">
-                 <svg class="w-3.5 h-3.5 fill-current ml-0.5" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
-               </span>`;
+        const iconHtml = waveRowIconHtml(idx, wt, isCurrent, isThisPlaying, isLight);
 
         row.innerHTML = `
           <div class="flex items-center gap-3 min-w-0 flex-1 pr-4">
-            <div class="w-6 flex items-center justify-center shrink-0">
+            <div class="wave-track-icon w-6 flex items-center justify-center shrink-0">
               ${iconHtml}
             </div>
             <img src="${escapeMarkup(t.cover || DEFAULT_COVER)}" decoding="async" onerror="this.onerror=null; this.src=DEFAULT_COVER;" class="w-10 h-10 rounded-lg object-cover shrink-0 shadow-sm">
             <div class="truncate min-w-0">
-              <div class="text-xs truncate" style="${isCurrent ? `color: ${wt.activeTrackTitle}; font-weight: bold;` : ''}">${escapeMarkup(t.title)}</div>
+              <div class="wave-track-title text-xs truncate" style="${isCurrent ? `color: ${wt.activeTrackTitle}; font-weight: bold;` : ''}">${escapeMarkup(t.title)}</div>
               <div class="text-[11px] ${isLight ? 'text-slate-500' : 'text-neutral-400'} truncate">${escapeMarkup(t.artist)}</div>
             </div>
           </div>
@@ -20530,27 +19924,9 @@
             </div>
           </div>
         `;
-
-        row.addEventListener('click', (e) => {
-          if (e.target.closest('.wave-track-dislike-btn')) {
-            e.stopPropagation();
-            dislikeTrack(t);
-            return;
-          }
-          if (e.target.closest('.wave-track-like-btn')) {
-            e.stopPropagation();
-            toggleLike(t);
-            return;
-          }
-          if (isCurrent) {
-            togglePlay();
-          } else {
-            playTrack(idx);
-          }
-        });
-
-        container.appendChild(row);
+        frag.appendChild(row);
       });
+      container.appendChild(frag);
 
       if (animateRefresh && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
         container.animate([
@@ -21160,8 +20536,8 @@
 
     function promoteWarmedTrackFirst(queue) {
       if (!Array.isArray(queue) || queue.length <= 1 || typeof getCachedStreamUrl !== 'function') return queue;
-      if (getCachedStreamUrl(queue[0]?.id)) return queue;
-      const warmedIdx = queue.slice(1, 6).findIndex(t => t?.id && getCachedStreamUrl(t.id));
+      if (getCachedStreamUrl(queue[0])) return queue;
+      const warmedIdx = queue.slice(1, 6).findIndex(t => t?.id && getCachedStreamUrl(t));
       if (warmedIdx < 0) return queue;
       const realIdx = warmedIdx + 1;
       const next = [...queue];
@@ -21175,7 +20551,7 @@
         clearTimeout(waveMoodPrewarmTimer);
         waveMoodPrewarmTimer = null;
       }
-      const moodsToWarm = ['all', 'energetic', 'calm', 'sad', 'new'].filter(m => {
+      const moodsToWarm = ['all', 'favorites', 'energetic', 'calm', 'sad', 'new'].filter(m => {
         if (m === activeMood) return false;
         const hit = prewarmedMoodQueues.get(m);
         return !hit || Date.now() - hit.at > 4 * 60 * 1000;
@@ -21187,7 +20563,10 @@
         waveMoodPrewarmTimer = setTimeout(async () => {
           try {
             const profile = buildWaveTasteProfile(currentQueue);
-            if (!profile.pool.length) return;
+            if (!profile.pool.length || (mood === 'favorites' && !profile.likedTracks.length)) {
+              runNext(idx + 1);
+              return;
+            }
             const recentPlayedIds = buildWaveRecentSet();
             const recentServedIds = buildWaveServedSet();
             const recentSongKeys = buildWaveRecentSongKeys();
@@ -21218,7 +20597,7 @@
             if (q.length >= 4) {
               prewarmedMoodQueues.set(mood, { queue: q, at: Date.now() });
               preloadTrackCovers(q, 10);
-              if (q[0]?.id && typeof warmStreamUrl === 'function') warmStreamUrl(q[0].id);
+              if (q[0]?.id && typeof warmStreamUrl === 'function') warmStreamUrl(q[0]);
             }
           } catch (_) {}
           runNext(idx + 1);
@@ -21312,33 +20691,8 @@
         const cursor = waveSeedCursor++;
         const salt = waveSessionSalt;
 
-        if (targetMood === 'favorites') {
-          if (!profile.likedTracks.length) {
-            notify('Добавьте любимые треки в медиатеку, чтобы запустить «Любимое»', 'ℹ️');
-            return;
-          }
-          const favQueue = WaveEngine.selectFavoriteWaveTracks(profile, 18, {
-            excludeIds: new Set(excludeIds.map(String)),
-            recentPlayedIds,
-            recentServedIds,
-            recentSongKeys,
-            cursor,
-            salt,
-            dislikes
-          });
-          if (isCancelled() || !favQueue.length) return;
-          activateWave();
-          currentQueue = favQueue;
-          currentTrackIndex = 0;
-          if (isShuffle) originalQueue = [...currentQueue];
-          rememberWaveServedTracks(favQueue);
-          const playback = playTrack(0, favQueue, true);
-          syncWavePlayButton(true);
-          updateQueueDrawer();
-          renderWaveTrackList(options.animateRefresh);
-          saveSessionState();
-          checkWaveReplenish();
-          await playback;
+        if (targetMood === 'favorites' && !profile.likedTracks.length) {
+          notify('Добавьте любимые треки в медиатеку, чтобы запустить «Любимое»', 'ℹ️');
           return;
         }
 
@@ -21353,10 +20707,12 @@
         let usedPrewarm = false;
         if (prewarmHit && Date.now() - prewarmHit.at < 4 * 60 * 1000 && Array.isArray(prewarmHit.queue) && prewarmHit.queue.length > 0) {
           prewarmedMoodQueues.delete(targetMood);
-          const filtered = WaveEngine.blendDiscoveryWithFavorites(prewarmHit.queue, profile, targetMood, 14, {
-            seenIds, recentPlayedIds, recentServedIds, recentSongKeys, cursor, salt, dislikes
+          const filtered = WaveEngine.blendDiscoveryWithFavorites(prewarmHit.queue, profile, targetMood, targetMood === 'favorites' ? 18 : 14, {
+            seenIds, excludeIds: seenIds, recentPlayedIds, recentServedIds, recentSongKeys, cursor, salt, dislikes
           });
-          if (filtered.length >= 4) {
+          const hasMoodDiscovery = targetMood !== 'favorites'
+            || filtered.filter(t => !profile.likedIds.has(String(t.id))).length >= 4;
+          if (filtered.length >= 4 && hasMoodDiscovery) {
             instantQueue = filtered;
             usedPrewarm = true;
           }
@@ -21462,8 +20818,10 @@
 
         if (isCancelled()) return;
 
-        let finalQueue = WaveEngine.blendDiscoveryWithFavorites(ranked, profile, targetMood, 16, {
+        const queueLimit = targetMood === 'favorites' ? 18 : 16;
+        let finalQueue = WaveEngine.blendDiscoveryWithFavorites(ranked, profile, targetMood, queueLimit, {
           seenIds,
+          excludeIds: seenIds,
           recentPlayedIds,
           recentServedIds,
           recentSongKeys,
@@ -21490,8 +20848,9 @@
             timeoutMs: 2800
           });
           if (isCancelled()) return;
-          finalQueue = WaveEngine.blendDiscoveryWithFavorites(retry.ranked, profile, targetMood, 16, {
+          finalQueue = WaveEngine.blendDiscoveryWithFavorites(retry.ranked, profile, targetMood, queueLimit, {
             seenIds,
+            excludeIds: seenIds,
             recentPlayedIds,
             recentSongKeys,
             cursor: retryCursor,
@@ -21549,54 +20908,45 @@
       const cursor = waveSeedCursor++;
       const salt = waveSessionSalt;
 
-      let next = [];
-      if (mood === 'favorites') {
-        const remaining = isShuffle
-          ? queue.filter(track => !shufflePlayedTrackIds.has(String(track.id))).length
-          : queue.length - currentTrackIndex - 1;
-        next = WaveEngine.selectFavoriteWaveTracks(profile, 12, {
-          seenIds,
-          excludeIds: new Set(queue.slice(-4).map(t => String(t?.id)).filter(Boolean)),
-          recentPlayedIds,
-          recentServedIds,
-          recentSongKeys,
-          cursor,
-          salt,
-          precedingTrack: queue.at(-1),
-          isReplenish: true,
-          allowCycle: remaining <= 1,
-          dislikes: getWaveDislikesState()
-        });
-      } else {
-        const { ranked } = await WaveEngine.collectWaveCandidates({
-          profile,
-          mood,
-          cursor,
-          salt,
-          api,
-          cache: waveCandidateCache,
-          seenIds,
-          recentPlayedIds,
-          recentServedIds,
-          recentSongKeys,
-          queueTracks: queue.slice(-6),
-          isReplenish: true,
-          maxQueueSeeds: 2,
-          dislikes: getWaveDislikesState(),
-          timeoutMs: 3600
-        });
-        if (!isWaveActive || currentStationUrn !== 'my_wave' || currentQueue !== queue) return;
-        next = WaveEngine.blendDiscoveryWithFavorites(ranked, profile, mood, 12, {
-          seenIds,
-          recentPlayedIds,
-          recentServedIds,
-          recentSongKeys,
-          precedingTrack: queue.at(-1),
-          cursor,
-          salt,
-          dislikes: getWaveDislikesState()
-        });
-      }
+      const dislikes = getWaveDislikesState();
+      const remaining = isShuffle
+        ? queue.filter(track => !shufflePlayedTrackIds.has(String(track.id))).length
+        : queue.length - currentTrackIndex - 1;
+      const excludeIds = mood === 'favorites'
+        ? new Set(queue.slice(-4).map(t => String(t?.id)).filter(Boolean))
+        : new Set();
+
+      const { ranked } = await WaveEngine.collectWaveCandidates({
+        profile,
+        mood,
+        cursor,
+        salt,
+        api,
+        cache: waveCandidateCache,
+        seenIds,
+        recentPlayedIds,
+        recentServedIds,
+        recentSongKeys,
+        queueTracks: queue.slice(-6),
+        isReplenish: true,
+        maxQueueSeeds: 2,
+        dislikes,
+        timeoutMs: 3600
+      });
+      if (!isWaveActive || currentStationUrn !== 'my_wave' || currentQueue !== queue) return;
+      const next = WaveEngine.blendDiscoveryWithFavorites(ranked, profile, mood, 12, {
+        seenIds,
+        excludeIds,
+        recentPlayedIds,
+        recentServedIds,
+        recentSongKeys,
+        precedingTrack: queue.at(-1),
+        cursor,
+        salt,
+        isReplenish: true,
+        allowCycle: mood === 'favorites' ? remaining <= 1 : undefined,
+        dislikes
+      });
 
       if (!isWaveActive || currentStationUrn !== 'my_wave' || currentQueue !== queue) return;
       waveRefillAfter = Date.now() + (next.length ? 1500 : 10000);
@@ -21881,6 +21231,61 @@
     });
     renderRecentlyPlayed();
 
+    function syncHomeFeedState(playing = isPlaying) {
+      const currentTrack = currentQueue && currentTrackIndex >= 0 && currentQueue[currentTrackIndex];
+      const currentId = currentlyPlayingTrackId ? String(currentlyPlayingTrackId) : (currentTrack ? String(currentTrack.id) : null);
+
+      const quickContainer = document.getElementById('quick-cards-grid');
+      if (quickContainer) {
+        quickContainer.querySelectorAll('.quick-card[data-track-id]').forEach(card => {
+          const isCurrent = Boolean(currentId && card.dataset.trackId === currentId);
+          card.classList.toggle('bg-white/[0.08]', isCurrent);
+          const titleEl = card.querySelector('.home-card-title');
+          if (titleEl) {
+            titleEl.classList.toggle('text-rose-400', isCurrent);
+            titleEl.classList.toggle('text-white', !isCurrent);
+            titleEl.classList.toggle('group-hover:text-rose-400', !isCurrent);
+          }
+        });
+      }
+
+      const updateBadge = (el, isActive, isThisPlaying) => {
+        const titleEl = el.querySelector('.home-card-title');
+        if (titleEl) {
+          titleEl.classList.toggle('text-rose-400', isActive);
+          titleEl.classList.toggle('text-white', !isActive);
+          titleEl.classList.toggle('group-hover:text-rose-400', !isActive);
+        }
+        const badge = el.querySelector('.home-play-badge');
+        if (!badge) return;
+        if (isThisPlaying) {
+          badge.classList.add('opacity-100');
+          badge.classList.remove('opacity-0', 'scale-90', 'group-hover:opacity-100', 'group-hover:scale-100');
+        } else {
+          badge.classList.remove('opacity-100');
+          badge.classList.add('opacity-0', 'scale-90', 'group-hover:opacity-100', 'group-hover:scale-100');
+        }
+        const path = badge.querySelector('path');
+        if (path) path.setAttribute('d', isThisPlaying ? 'M6 19h4V5H6v14zm8-14v14h4V5h-4z' : 'M8 5v14l11-7z');
+      };
+
+      const recGrid = document.getElementById('home-recommendations-grid');
+      if (recGrid) {
+        recGrid.querySelectorAll('[data-station-id]').forEach(card => {
+          const isActive = Boolean(currentStationUrn && card.dataset.stationId === String(currentStationUrn));
+          updateBadge(card, isActive, isActive && playing);
+        });
+      }
+
+      const favGrid = document.getElementById('home-recent-likes-grid');
+      if (favGrid) {
+        favGrid.querySelectorAll('[data-track-id]').forEach(card => {
+          const isCurrent = Boolean(currentId && card.dataset.trackId === currentId);
+          updateBadge(card, isCurrent, isCurrent && playing);
+        });
+      }
+    }
+
     function renderHomeFeed(tracks, mixed) {
       if (mixed !== undefined) lastMixedData = mixed;
 
@@ -21903,8 +21308,6 @@
       // If NO tracks (e.g. user logged out or library empty): show absolute zero tracks on Home
       if (availableTracks.length === 0) {
         currentDisplayedTrackMixes = [];
-      currentQuickCardTracks = [];
-      currentHomeFavoriteTracks = [];
         currentQuickCardTracks = [];
         currentHomeFavoriteTracks = [];
         if (recGrid) recGrid.innerHTML = '';
@@ -21952,10 +21355,11 @@
         const isCurrent = currentQueue[currentTrackIndex] && String(currentQueue[currentTrackIndex].id) === String(t.id);
         const card = document.createElement('div');
         card.className = `quick-card card-glass h-16 rounded-xl flex items-center gap-3.5 pr-4 overflow-hidden cursor-pointer group transition-all ${isCurrent ? 'bg-white/[0.08]' : ''}`;
+        card.dataset.trackId = String(t.id);
         card.innerHTML = `
           <img src="${escapeMarkup(t.cover || DEFAULT_COVER)}" onerror="this.onerror=null; this.src=DEFAULT_COVER;" class="w-16 h-16 object-cover shrink-0" alt="">
           <div class="flex-1 truncate">
-            <div class="text-xs font-semibold ${isCurrent ? 'text-rose-400' : 'text-white group-hover:text-rose-400'} transition-colors truncate">${escapeMarkup(t.title)}</div>
+            <div class="home-card-title text-xs font-semibold ${isCurrent ? 'text-rose-400' : 'text-white group-hover:text-rose-400'} transition-colors truncate">${escapeMarkup(t.title)}</div>
             <div class="text-[11px] text-neutral-400 truncate">${escapeMarkup(t.artist)}</div>
           </div>
         `;
@@ -21991,8 +21395,10 @@
             const desc = mixItem.description;
             const isStationActive = Boolean(currentStationUrn && currentStationUrn === String(baseTrack.id));
             const isStationPlaying = isStationActive && isPlaying;
-            const playBadge = `<div class="w-10 h-10 rounded-full border border-white/30 flex items-center justify-center text-white transition-all ${isStationPlaying ? 'opacity-100' : 'opacity-0 scale-90 group-hover:opacity-100 group-hover:scale-100'}">
-              <svg class="w-6 h-6 fill-current" style="filter: drop-shadow(0 1px 3px #000)" viewBox="0 0 24 24" aria-hidden="true"><path d="${isStationPlaying ? 'M6 19h4V5H6v14zm8-14v14h4V5h-4z' : 'M8 5v14l11-7z'}"/></svg>
+            card.dataset.stationId = String(baseTrack.id);
+            const badgeFilter = isPlatformLinux ? '' : ' style="filter: drop-shadow(0 1px 3px #000)"';
+            const playBadge = `<div class="home-play-badge w-10 h-10 rounded-full border border-white/30 flex items-center justify-center text-white transition-all ${isStationPlaying ? 'opacity-100' : 'opacity-0 scale-90 group-hover:opacity-100 group-hover:scale-100'}">
+              <svg class="w-6 h-6 fill-current"${badgeFilter} viewBox="0 0 24 24" aria-hidden="true"><path d="${isStationPlaying ? 'M6 19h4V5H6v14zm8-14v14h4V5h-4z' : 'M8 5v14l11-7z'}"/></svg>
             </div>`;
             card.innerHTML = `
               <div class="relative aspect-square w-full rounded-xl overflow-hidden mb-2.5 bg-neutral-900">
@@ -22002,7 +21408,7 @@
                 </div>
               </div>
               <div class="truncate">
-                <div class="text-xs font-bold ${isStationActive ? 'text-rose-400' : 'text-white group-hover:text-rose-400'} transition-colors truncate">${escapeMarkup(title)}</div>
+                <div class="home-card-title text-xs font-bold ${isStationActive ? 'text-rose-400' : 'text-white group-hover:text-rose-400'} transition-colors truncate">${escapeMarkup(title)}</div>
                 <div class="text-[11px] text-neutral-400 truncate mt-0.5">${escapeMarkup(desc)}</div>
               </div>
             `;
@@ -22051,10 +21457,12 @@
           favTracks.forEach((t, fIdx) => {
             const card = document.createElement('div');
             card.className = "card-glass p-3 rounded-2xl cursor-pointer group flex flex-col justify-between hover:bg-white/[0.08] transition-all";
+            card.dataset.trackId = String(t.id);
             const isCurrent = currentQueue[currentTrackIndex] && String(currentQueue[currentTrackIndex].id) === String(t.id);
             const isThisPlaying = isCurrent && isPlaying;
-            const playBadge = `<div class="w-10 h-10 rounded-full border border-white/30 flex items-center justify-center text-white transition-all ${isThisPlaying ? 'opacity-100' : 'opacity-0 scale-90 group-hover:opacity-100 group-hover:scale-100'}">
-              <svg class="w-6 h-6 fill-current" style="filter: drop-shadow(0 1px 3px #000)" viewBox="0 0 24 24" aria-hidden="true"><path d="${isThisPlaying ? 'M6 19h4V5H6v14zm8-14v14h4V5h-4z' : 'M8 5v14l11-7z'}"/></svg>
+            const badgeFilter = isPlatformLinux ? '' : ' style="filter: drop-shadow(0 1px 3px #000)"';
+            const playBadge = `<div class="home-play-badge w-10 h-10 rounded-full border border-white/30 flex items-center justify-center text-white transition-all ${isThisPlaying ? 'opacity-100' : 'opacity-0 scale-90 group-hover:opacity-100 group-hover:scale-100'}">
+              <svg class="w-6 h-6 fill-current"${badgeFilter} viewBox="0 0 24 24" aria-hidden="true"><path d="${isThisPlaying ? 'M6 19h4V5H6v14zm8-14v14h4V5h-4z' : 'M8 5v14l11-7z'}"/></svg>
             </div>`;
             card.innerHTML = `
               <div class="relative aspect-square w-full rounded-xl overflow-hidden mb-2.5 bg-neutral-900">
@@ -22064,7 +21472,7 @@
                 </div>
               </div>
               <div class="truncate">
-                <div class="text-xs font-bold ${isCurrent ? 'text-rose-400' : 'text-white group-hover:text-rose-400'} transition-colors truncate">${escapeMarkup(t.title)}</div>
+                <div class="home-card-title text-xs font-bold ${isCurrent ? 'text-rose-400' : 'text-white group-hover:text-rose-400'} transition-colors truncate">${escapeMarkup(t.title)}</div>
                 <div class="text-[11px] text-neutral-400 truncate mt-0.5">${escapeMarkup(t.artist)}</div>
               </div>
             `;
@@ -22963,214 +22371,52 @@
 
 
 
+      const avatarStateKey = (isLoggedIn && avatarUrl) ? `img:${avatarUrl}` : `svg:${isLoggedIn ? username : 'anon'}`;
+
       if (isLoggedIn && avatarUrl) {
-
-
-
-
-
-
-
         if (userAvatarEl) {
-
-
-
-
-
-
-
           userAvatarEl.className = "w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 border border-white/10 flex items-center justify-center cursor-pointer overflow-hidden transition-colors";
-
-
-
-
-
-
-
-          userAvatarEl.innerHTML = `<img src="${escapeMarkup(avatarUrl)}" class="w-full h-full object-cover rounded-full" alt="${escapeMarkup(username)}">`;
-
-
-
-
-
-
-
+          if (userAvatarEl.dataset.avatarKey !== avatarStateKey) {
+            userAvatarEl.dataset.avatarKey = avatarStateKey;
+            userAvatarEl.innerHTML = `<img src="${escapeMarkup(avatarUrl)}" class="w-full h-full object-cover rounded-full" alt="${escapeMarkup(username)}">`;
+          }
           userAvatarEl.title = `Профиль: ${username}`;
-
-
-
-
-
-
-
         }
 
-
-
-
-
-
-
         if (settingsAvatarEl) {
-
-
-
-
-
-
-
           settingsAvatarEl.className = "w-11 h-11 rounded-full bg-neutral-800 border border-white/10 flex items-center justify-center overflow-hidden shrink-0";
-
-
-
-
-
-
-
-          settingsAvatarEl.innerHTML = `<img src="${escapeMarkup(avatarUrl)}" class="w-full h-full object-cover rounded-full" alt="${escapeMarkup(username)}">`;
-
-
-
-
-
-
-
+          if (settingsAvatarEl.dataset.avatarKey !== avatarStateKey) {
+            settingsAvatarEl.dataset.avatarKey = avatarStateKey;
+            settingsAvatarEl.innerHTML = `<img src="${escapeMarkup(avatarUrl)}" class="w-full h-full object-cover rounded-full" alt="${escapeMarkup(username)}">`;
+          }
         }
 
-
-
-
-
-
-
-        if (profileAvatarEl) {
-
-
-
-
-
-
-
+        if (profileAvatarEl && profileAvatarEl.dataset.avatarKey !== avatarStateKey) {
+          profileAvatarEl.dataset.avatarKey = avatarStateKey;
           profileAvatarEl.innerHTML = `<img src="${escapeMarkup(avatarUrl)}" class="w-full h-full object-cover" alt="${escapeMarkup(username)}">`;
-
-
-
-
-
-
-
         }
-
-
-
-
-
-
-
       } else {
-
-
-
-
-
-
-
         if (userAvatarEl) {
-
-
-
-
-
-
-
           userAvatarEl.className = "w-8 h-8 rounded-full bg-white/5 hover:bg-white/15 border border-white/10 flex items-center justify-center cursor-pointer transition-colors";
-
-
-
-
-
-
-
-          userAvatarEl.innerHTML = defaultAvatarHtml("w-4 h-4");
-
-
-
-
-
-
-
+          if (userAvatarEl.dataset.avatarKey !== avatarStateKey) {
+            userAvatarEl.dataset.avatarKey = avatarStateKey;
+            userAvatarEl.innerHTML = defaultAvatarHtml("w-4 h-4");
+          }
           userAvatarEl.title = isLoggedIn ? `Профиль: ${username}` : 'Войти в аккаунт';
-
-
-
-
-
-
-
         }
-
-
-
-
-
-
 
         if (settingsAvatarEl) {
-
-
-
-
-
-
-
           settingsAvatarEl.className = "w-11 h-11 rounded-full bg-neutral-800/80 border border-white/10 flex items-center justify-center overflow-hidden shrink-0";
-
-
-
-
-
-
-
-          settingsAvatarEl.innerHTML = defaultAvatarHtml("w-5 h-5");
-
-
-
-
-
-
-
+          if (settingsAvatarEl.dataset.avatarKey !== avatarStateKey) {
+            settingsAvatarEl.dataset.avatarKey = avatarStateKey;
+            settingsAvatarEl.innerHTML = defaultAvatarHtml("w-5 h-5");
+          }
         }
 
-
-
-
-
-
-
-        if (profileAvatarEl) {
-
-
-
-
-
-
-
+        if (profileAvatarEl && profileAvatarEl.dataset.avatarKey !== avatarStateKey) {
+          profileAvatarEl.dataset.avatarKey = avatarStateKey;
           profileAvatarEl.innerHTML = defaultAvatarHtml();
-
-
-
-
-
-
-
         }
-
-
-
-
-
-
-
       }
 
 
@@ -25649,7 +24895,7 @@
     async function fastSyncLikes(isManual = false) {
       const now = Date.now();
       if (isSyncingLikes) return;
-      if (!isManual && (now - lastSyncTimestamp < 4000)) return;
+      if (!isManual && (now - lastSyncTimestamp < 25000)) return;
 
       isSyncingLikes = true;
       lastSyncTimestamp = now;
@@ -25715,12 +24961,12 @@
       }
     });
 
-    // Auto-sync periodically every 15 seconds while app is active
+    // Auto-sync periodically every 2 minutes while app is active
     setInterval(() => {
       if (document.visibilityState === 'visible' && (currentUser || appConfig?.hasToken)) {
         fastSyncLikes(false);
       }
-    }, 15000);
+    }, 120000);
 
     async function initClient() {
 
@@ -27333,6 +26579,16 @@
       let lastWaveSample = 0;
       let displayedBands = null;
 
+      const frameInterval = isPlatformLinux ? (1 / 24) : (1 / 60);
+
+      function setBarY1(band, nextVal) {
+        const strVal = typeof nextVal === 'number' ? nextVal.toFixed(1) : String(nextVal);
+        if (band.lastY1 !== strVal) {
+          band.lastY1 = strVal;
+          band.bar.setAttribute('y1', strVal);
+        }
+      }
+
       function renderVisualizer() {
         visualizerAnimFrameId = null;
         const karaoke = !karaokeView.classList.contains('hidden');
@@ -27341,7 +26597,7 @@
         const playing = !audioEngine.paused && !audioEngine.ended;
         if (displayedBands && (!playing || !visible || displayedBands !== bands)) {
           for (const band of displayedBands) {
-            band.bar.setAttribute('y1', band.restingY);
+            setBarY1(band, band.restingY);
             band.level = band.average = 0;
           }
           (displayedBands === karaokeBands ? karaokeGroup : waveGroup).setAttribute('opacity', '.45');
@@ -27354,7 +26610,7 @@
         visualizerAnimFrameId = requestAnimationFrame(renderVisualizer);
         const t = performance.now() / 1000;
 
-        if ((analyserNode || isPlatformLinux) && t - lastWaveSample >= 1 / (analyserNode ? 60 : 20)) {
+        if ((analyserNode || isPlatformLinux) && t - lastWaveSample >= frameInterval) {
           const dt = Math.min(0.1, t - lastWaveSample);
           if (!lastWaveSample) {
             displayedBands = bands;
@@ -27364,6 +26620,44 @@
           if (!analyserNode) {
             const position = audioEngine.currentTime || 0;
             const duration = audioEngine.duration;
+            const follow = 1 - Math.exp(-dt / 0.45);
+            let fftChunk = null;
+            if (isPlatformLinux && linuxSpectrumChunks.length) {
+              for (let c = 0; c < linuxSpectrumChunks.length; c++) {
+                const ch = linuxSpectrumChunks[c];
+                if (position >= ch.start && position < ch.end) {
+                  fftChunk = ch;
+                  break;
+                }
+              }
+            }
+            if (fftChunk) {
+              const exactFrame = Math.max(0, (position - fftChunk.start) * LINUX_SPECTRUM_FPS);
+              const f0 = Math.min(fftChunk.numFrames - 1, Math.floor(exactFrame));
+              const f1 = Math.min(fftChunk.numFrames - 1, f0 + 1);
+              const frac = exactFrame - f0;
+              const base0 = f0 * LINUX_SPECTRUM_BANDS;
+              const base1 = f1 * LINUX_SPECTRUM_BANDS;
+              const groupSize = Math.max(1, Math.floor(LINUX_SPECTRUM_BANDS / bands.length));
+              bands.forEach((band, i) => {
+                let level = 0;
+                const bStart = Math.min(LINUX_SPECTRUM_BANDS - 1, Math.floor(i * LINUX_SPECTRUM_BANDS / bands.length));
+                const bEnd = Math.min(LINUX_SPECTRUM_BANDS, bStart + groupSize);
+                for (let b = bStart; b < bEnd; b++) {
+                  const v0 = fftChunk.data[base0 + b];
+                  const v1 = fftChunk.data[base1 + b];
+                  const val = v0 + (v1 - v0) * frac;
+                  if (val > level) level = val;
+                }
+                const onset = Math.max(0, level - band.average);
+                band.average += (level - band.average) * follow;
+                const target = Math.min(1, level * 0.8 + onset * 0.55);
+                const response = target > band.level ? 0.055 : 0.16;
+                band.level += (target - band.level) * (1 - Math.exp(-dt / response));
+                setBarY1(band, band.baseline - band.travel * band.level);
+              });
+              return;
+            }
             const samples = linuxWaveSamples;
             const volume = audioEngine.muted ? 0 : Math.sqrt(audioEngine.volume);
             const smooth = 1 - Math.exp(-dt / 0.06);
@@ -27394,7 +26688,7 @@
               const micro = 0.78 + 0.22 * Math.sin(t * 7.5 + i * 1.6);
               const target = Math.min(1, Math.max(0.08, (sampleVal * 0.85 + onset) * contour * micro));
               band.level += (target - band.level) * smooth;
-              band.bar.setAttribute('y1', (band.baseline - band.travel * band.level * volume).toFixed(2));
+              setBarY1(band, band.baseline - band.travel * band.level * volume);
             });
             return;
           }
@@ -27413,7 +26707,7 @@
             const target = Math.min(1, level * 0.76 + onset * 0.85);
             const response = target > band.level ? 0.018 : 0.105;
             band.level += (target - band.level) * (1 - Math.exp(-dt / response));
-            band.bar.setAttribute('y1', (band.baseline - band.travel * band.level).toFixed(2));
+            setBarY1(band, band.baseline - band.travel * band.level);
           }
         }
       }
@@ -27426,7 +26720,9 @@
       onPlaybackAudio('pause', refreshVisualizer);
       onPlaybackAudio('ended', refreshVisualizer);
       window.__TAURI__?.event?.listen('main-visibility', ({ payload }) => {
-        nativeWindowVisible = payload;
+        const nextVis = Boolean(payload);
+        if (nextVis === nativeWindowVisible) return;
+        nativeWindowVisible = nextVis;
         refreshVisualizer();
       }).catch(console.warn);
       refreshVisualizer();
@@ -28337,7 +27633,7 @@
 
 
 
-    const obsModal = document.getElementById('obs-overlay-modal');
+    var obsModal = document.getElementById('obs-overlay-modal');
 
 
 
@@ -28450,61 +27746,19 @@
 
 
       obsBtn.addEventListener('click', () => {
-
-
-
-
-
-
-
         if (obsModal) {
-
-
-
-
-
-
-
           obsModal.classList.remove('hidden');
-
-
-
-
-
-
-
           if (currentQueue[currentTrackIndex]) {
-
-
-
-
-
-
-
             updateObsPreview(currentQueue[currentTrackIndex]);
-
-
-
-
-
-
-
           }
-
-
-
-
-
-
-
+          if (audioEngine && audioEngine.duration) {
+            const obsFill = document.getElementById('obs-preview-progress-fill');
+            const obsTime = document.getElementById('obs-preview-time');
+            const pct = (audioEngine.currentTime / audioEngine.duration) * 100;
+            if (obsFill) obsFill.style.width = `${pct}%`;
+            if (obsTime) obsTime.textContent = `${formatTime(audioEngine.currentTime)} / ${formatTime(audioEngine.duration)}`;
+          }
         }
-
-
-
-
-
-
-
       });
 
 
@@ -29243,7 +28497,13 @@
       }
 
       const immBg = document.getElementById('immersive-ambient-bg');
-      if (immBg && coverUrl) immBg.style.backgroundImage = `url('${coverUrl}')`;
+      if (immBg && coverUrl) {
+        if (isPlatformLinux) {
+          setLinuxPreblurredBg(immBg, coverUrl);
+        } else {
+          immBg.style.backgroundImage = `url('${coverUrl}')`;
+        }
+      }
 
       const immTotal = document.getElementById('immersive-time-total');
       if (immTotal) immTotal.textContent = track.duration || '0:00';
@@ -29277,7 +28537,9 @@
       const syncBadge = document.getElementById('lyrics-synced-badge');
       if (isTrackChange) {
         if (typeof currentParsedLyrics !== 'undefined') currentParsedLyrics = [];
+        if (typeof cachedLyricLineEls !== 'undefined') cachedLyricLineEls = [];
         if (typeof activeLyricIndex !== 'undefined') activeLyricIndex = -1;
+        if (typeof activeLyricWordIndex !== 'undefined') activeLyricWordIndex = -1;
         if (typeof isUserScrollingLyrics !== 'undefined') isUserScrollingLyrics = false;
         if (syncBadge) syncBadge.classList.add('hidden');
         if (lyricsContainer) {
@@ -29826,6 +29088,8 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
 
     let activeLyricIndex = -1;
     let activeLyricWordIndex = -1;
+    var cachedLyricLineEls = [];
+    var lastLyricsSyncAt = 0;
 
 
 
@@ -29902,30 +29166,53 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
       return result.sort((a, b) => a.time - b.time);
     }
 
-    function updateLyricsSync() {
+    function findLyricIndexBinary(linesArr, time) {
+      let lo = 0, hi = linesArr.length - 1, ans = -1;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (linesArr[mid].time <= time) {
+          ans = mid;
+          lo = mid + 1;
+        } else {
+          hi = mid - 1;
+        }
+      }
+      return ans;
+    }
+
+    function updateLyricsSync(force = false) {
       if (!currentParsedLyrics?.length || document.hidden || !nativeWindowVisible || immersiveView.classList.contains('hidden')) return;
+      const nowPerf = performance.now();
+      if (!force && nowPerf - lastLyricsSyncAt < 45) return;
+      lastLyricsSyncAt = nowPerf;
       // Proactive lead time (default +250ms) to compensate for audio driver latency & visual perception
       const time = (audioEngine.currentTime || 0) + 0.25;
-      let lineIndex = -1;
-      for (let index = 0; index < currentParsedLyrics.length && time >= currentParsedLyrics[index].time; index++) {
-        lineIndex = index;
-      }
-      const lines = document.querySelectorAll('.synced-lyric-line');
+      const lineIndex = findLyricIndexBinary(currentParsedLyrics, time);
+      const lines = cachedLyricLineEls.length ? cachedLyricLineEls : Array.from(document.querySelectorAll('.synced-lyric-line'));
       if (!lines.length) return;
-      const lineChanged = lineIndex !== activeLyricIndex;
+      const prevIndex = activeLyricIndex;
+      const lineChanged = lineIndex !== prevIndex;
       if (lineChanged) {
-        lines[activeLyricIndex]?.querySelector('.lyric-word-active')?.classList.remove('lyric-word-active');
+        lines[prevIndex]?.querySelector('.lyric-word-active')?.classList.remove('lyric-word-active');
         activeLyricIndex = lineIndex;
-        lines.forEach((line, index) => {
-          line.classList.toggle('lyric-active', index === lineIndex);
-          line.classList.toggle('lyric-past', index < lineIndex);
-          line.classList.toggle('lyric-future', index > lineIndex);
-        });
+        if (prevIndex >= 0 && lineIndex === prevIndex + 1 && lines[prevIndex] && lines[lineIndex]) {
+          lines[prevIndex].classList.remove('lyric-active', 'lyric-future');
+          lines[prevIndex].classList.add('lyric-past');
+          lines[lineIndex].classList.remove('lyric-past', 'lyric-future');
+          lines[lineIndex].classList.add('lyric-active');
+        } else {
+          for (let index = 0; index < lines.length; index++) {
+            const lineEl = lines[index];
+            lineEl.classList.toggle('lyric-active', index === lineIndex);
+            lineEl.classList.toggle('lyric-past', index < lineIndex);
+            lineEl.classList.toggle('lyric-future', index > lineIndex);
+          }
+        }
         const line = lines[lineIndex];
-        const container = document.getElementById('immersive-lyrics-content');
+        const container = immLyricsScrollBox || document.getElementById('immersive-lyrics-content');
         if (line && container && !isUserScrollingLyrics) {
           const top = line.offsetTop - container.clientHeight / 2 + line.clientHeight / 2;
-          container.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+          container.scrollTo({ top: Math.max(0, top), behavior: isPlatformLinux ? 'auto' : 'smooth' });
         }
       }
       const activeLine = currentParsedLyrics[lineIndex];
@@ -29937,9 +29224,15 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
         }
       }
       if (lineChanged || wordIndex !== activeLyricWordIndex) {
-        lines[lineIndex]?.querySelectorAll('.lyric-word').forEach((word, index) => {
-          word.classList.toggle('lyric-word-active', index === wordIndex);
-        });
+        const lineWords = lines[lineIndex]?.querySelectorAll('.lyric-word');
+        if (lineWords?.length) {
+          if (!lineChanged && activeLyricWordIndex >= 0 && lineWords[activeLyricWordIndex]) {
+            lineWords[activeLyricWordIndex].classList.remove('lyric-word-active');
+          }
+          if (wordIndex >= 0 && lineWords[wordIndex]) {
+            lineWords[wordIndex].classList.add('lyric-word-active');
+          }
+        }
         activeLyricWordIndex = wordIndex;
       }
     }
@@ -29991,7 +29284,7 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
 
 
 
-    let isDraggingSeek = false;
+    var isDraggingSeek = false;
 
 
 
@@ -30601,64 +29894,14 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
 
 
 
-    onPlaybackAudio('waiting', () => logD('audioEngine: waiting/buffering'));
+    onPlaybackAudio('waiting', () => {
+      logD('audioEngine: waiting/buffering');
+      armEndOfTrackWatchdog();
+    });
 
-
-
-
-
-
-
-    onPlaybackAudio('stalled', () => logD('audioEngine: stalled'));
-
-
-
-
-
-
-
-    onPlaybackAudio('error', () => {
-
-
-
-
-
-
-
-      const err = audioEngine.error;
-
-
-
-
-
-
-
-      logD(`audioEngine ERROR: code=${err ? err.code : 'null'} msg=${err ? err.message : ''}`);
-
-
-
-
-
-
-
-    
-
-
-
-
-
-
-
-      if (typeof handleTrackPlaybackFailure === 'function' && currentQueue && currentTrackIndex >= 0 && currentTrackIndex < currentQueue.length) {
-        handleTrackPlaybackFailure(currentQueue[currentTrackIndex], 'audioEngineError');
-      }
-
-
-
-
-
-
-
+    onPlaybackAudio('stalled', () => {
+      logD('audioEngine: stalled');
+      armEndOfTrackWatchdog();
     });
 
 
@@ -30667,7 +29910,22 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
 
 
 
-    const immLyricsScrollBox = document.getElementById('immersive-lyrics-content');
+    onPlaybackAudio('error', () => {
+      const err = audioEngine.error;
+      logD(`audioEngine ERROR: code=${err ? err.code : 'null'} msg=${err ? err.message : ''}`);
+      if (!err || err.code === 1) return;
+      if (typeof handleTrackPlaybackFailure === 'function' && currentQueue && currentTrackIndex >= 0 && currentTrackIndex < currentQueue.length) {
+        handleTrackPlaybackFailure(currentQueue[currentTrackIndex], 'audioEngineError');
+      }
+    });
+
+
+
+
+
+
+
+    var immLyricsScrollBox = document.getElementById('immersive-lyrics-content');
 
 
 
@@ -30676,70 +29934,27 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
 
 
     if (immLyricsScrollBox) {
-
-
-
-
-
-
-
-      immLyricsScrollBox.addEventListener('scroll', () => {
-
-
-
-
-
-
-
+      const markUserScrollingLyrics = () => {
         isUserScrollingLyrics = true;
-
-
-
-
-
-
-
         clearTimeout(userScrollTimer);
-
-
-
-
-
-
-
         userScrollTimer = setTimeout(() => {
-
-
-
-
-
-
-
           isUserScrollingLyrics = false;
-
-
-
-
-
-
-
         }, 3000);
-
-
-
-
-
-
-
+      };
+      immLyricsScrollBox.addEventListener('wheel', markUserScrollingLyrics, { passive: true });
+      immLyricsScrollBox.addEventListener('touchmove', markUserScrollingLyrics, { passive: true });
+      immLyricsScrollBox.addEventListener('pointerdown', (e) => {
+        if (!e.target.closest('.synced-lyric-line')) {
+          markUserScrollingLyrics();
+        }
+      }, { passive: true });
+      immLyricsScrollBox.addEventListener('keydown', (e) => {
+        if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(e.key)) {
+          markUserScrollingLyrics();
+        }
       });
-
-
-
-
-
-
-
     }
+    onPlaybackAudio('seeked', () => updateLyricsSync(true));
 
 
 
@@ -31473,7 +30688,7 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
           || extractTrackDescriptionLyrics(track)
           || null;
 
-        const stream = explicitStreamUrl || getCachedStreamUrl(track.id) || await requestStreamUrl(track.id);
+        const stream = explicitStreamUrl || getCachedStreamUrl(track) || await requestStreamUrl(track);
         const streamUrl = typeof stream === 'object' && stream !== null ? stream.url : stream;
         if (!streamUrl) throw new Error('Не удалось получить аудиопоток трека');
 
@@ -31542,6 +30757,8 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
 
     function renderSyncedLyrics(parsed, container) {
       container.replaceChildren();
+      const frag = document.createDocumentFragment();
+      const lineEls = [];
       parsed.forEach((line, index) => {
         const element = document.createElement('div');
         element.className = 'synced-lyric-line lyric-future';
@@ -31561,15 +30778,20 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
         }
         element.addEventListener('click', () => {
           if (audioEngine) {
+            isUserScrollingLyrics = false;
             audioEngine.currentTime = line.time;
             if (!isPlaying) togglePlay();
+            updateLyricsSync(true);
           }
         });
-        container.append(element);
+        lineEls.push(element);
+        frag.append(element);
       });
+      container.append(frag);
+      cachedLyricLineEls = lineEls;
       activeLyricIndex = -1;
       activeLyricWordIndex = -1;
-      updateLyricsSync();
+      updateLyricsSync(true);
     }
 
 
@@ -33094,21 +32316,7 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
 
 
       document.body.style.backgroundPosition = 'center';
-
-
-
-
-
-
-
-      document.body.style.backgroundAttachment = 'fixed';
-
-
-
-
-
-
-
+      document.body.style.backgroundAttachment = isPlatformLinux ? 'scroll' : 'fixed';
       document.body.style.backgroundRepeat = 'no-repeat';
 
 
@@ -34380,7 +33588,7 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
               ` : `<span>${idx + 1}</span>`}
             </div>
             <div class="relative w-11 h-11 rounded-xl overflow-hidden shrink-0 border border-white/5 shadow-sm">
-              <img src="${escapeMarkup(t.cover || DEFAULT_COVER)}" onerror="this.onerror=null; this.src=DEFAULT_COVER;" class="w-full h-full object-cover">
+              <img loading="lazy" decoding="async" src="${escapeMarkup(t.cover || DEFAULT_COVER)}" onerror="this.onerror=null; this.src=DEFAULT_COVER;" class="w-full h-full object-cover">
             </div>
             <div class="min-w-0 flex-1 pr-2">
               <div class="flex items-center gap-1.5">
@@ -34423,6 +33631,9 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
         const rowIdx = parseInt(row.dataset.trackIndex, 10);
         const isCurrent = Boolean(currentId && rowId && currentId === rowId);
         const isThisPlaying = isCurrent && playing;
+        const nextState = isThisPlaying ? 'playing' : isCurrent ? 'paused' : 'idle';
+        if (row.dataset.state === nextState) return;
+        row.dataset.state = nextState;
 
         if (isCurrent) {
           row.classList.add('bg-white/[0.07]', 'border', 'border-white/10');

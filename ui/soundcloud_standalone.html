@@ -5799,7 +5799,7 @@
                 <button onclick="setWaveMood(this, 'sad')" class="wave-mood-chip px-2.5 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all hover:scale-105 active:scale-95" data-mood="sad">
                   🌧️ Грустное
                 </button>
-                <button onclick="setWaveMood(this, 'favorites')" class="wave-mood-chip px-2.5 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all hover:scale-105 active:scale-95" data-mood="favorites">
+                <button onclick="setWaveMood(this, 'favorites')" class="wave-mood-chip px-2.5 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all hover:scale-105 active:scale-95" data-mood="favorites" title="Лайкнутые треки, треки любимых исполнителей и самые похожие на ваши лайки">
                   ❤️ Любимое
                 </button>
                 <button onclick="setWaveMood(this, 'new')" class="wave-mood-chip px-2.5 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all hover:scale-105 active:scale-95" data-mood="new">
@@ -16132,6 +16132,9 @@
 
 
       }
+      if (typeof prewarmedMoodQueues !== 'undefined') {
+        prewarmedMoodQueues.delete('favorites');
+      }
 
 
 
@@ -21838,7 +21841,7 @@
         clearTimeout(waveMoodPrewarmTimer);
         waveMoodPrewarmTimer = null;
       }
-      const moodsToWarm = ['all', 'energetic', 'calm', 'sad', 'new'].filter(m => {
+      const moodsToWarm = ['all', 'favorites', 'energetic', 'calm', 'sad', 'new'].filter(m => {
         if (m === activeMood) return false;
         const hit = prewarmedMoodQueues.get(m);
         return !hit || Date.now() - hit.at > 4 * 60 * 1000;
@@ -21850,7 +21853,10 @@
         waveMoodPrewarmTimer = setTimeout(async () => {
           try {
             const profile = buildWaveTasteProfile(currentQueue);
-            if (!profile.pool.length) return;
+            if (!profile.pool.length || (mood === 'favorites' && !profile.likedTracks.length)) {
+              runNext(idx + 1);
+              return;
+            }
             const recentPlayedIds = buildWaveRecentSet();
             const recentServedIds = buildWaveServedSet();
             const recentSongKeys = buildWaveRecentSongKeys();
@@ -21971,32 +21977,8 @@
         const cursor = waveSeedCursor++;
         const salt = waveSessionSalt;
 
-        if (targetMood === 'favorites') {
-          if (!profile.likedTracks.length) {
-            notify('Добавьте любимые треки в медиатеку, чтобы запустить «Любимое»', 'ℹ️');
-            return;
-          }
-          const favQueue = WaveEngine.selectFavoriteWaveTracks(profile, 18, {
-            excludeIds: new Set(excludeIds.map(String)),
-            recentPlayedIds,
-            recentServedIds,
-            recentSongKeys,
-            cursor,
-            salt
-          });
-          if (isCancelled() || !favQueue.length) return;
-          activateWave();
-          currentQueue = favQueue;
-          currentTrackIndex = 0;
-          if (isShuffle) originalQueue = [...currentQueue];
-          rememberWaveServedTracks(favQueue);
-          const playback = playTrack(0, favQueue, true);
-          syncWavePlayButton(true);
-          updateQueueDrawer();
-          renderWaveTrackList(options.animateRefresh);
-          saveSessionState();
-          checkWaveReplenish();
-          await playback;
+        if (targetMood === 'favorites' && !profile.likedTracks.length) {
+          notify('Добавьте любимые треки в медиатеку, чтобы запустить «Любимое»', 'ℹ️');
           return;
         }
 
@@ -22011,10 +21993,12 @@
         let usedPrewarm = false;
         if (prewarmHit && Date.now() - prewarmHit.at < 4 * 60 * 1000 && Array.isArray(prewarmHit.queue) && prewarmHit.queue.length > 0) {
           prewarmedMoodQueues.delete(targetMood);
-          const filtered = WaveEngine.blendDiscoveryWithFavorites(prewarmHit.queue, profile, targetMood, 14, {
-            seenIds, recentPlayedIds, recentServedIds, recentSongKeys, cursor, salt
+          const filtered = WaveEngine.blendDiscoveryWithFavorites(prewarmHit.queue, profile, targetMood, targetMood === 'favorites' ? 18 : 14, {
+            seenIds, excludeIds: seenIds, recentPlayedIds, recentServedIds, recentSongKeys, cursor, salt
           });
-          if (filtered.length >= 4) {
+          const hasMoodDiscovery = targetMood !== 'favorites'
+            || filtered.filter(t => !profile.likedIds.has(String(t.id))).length >= 4;
+          if (filtered.length >= 4 && hasMoodDiscovery) {
             instantQueue = filtered;
             usedPrewarm = true;
           }
@@ -22115,8 +22099,10 @@
 
         if (isCancelled()) return;
 
-        let finalQueue = WaveEngine.blendDiscoveryWithFavorites(ranked, profile, targetMood, 16, {
+        const queueLimit = targetMood === 'favorites' ? 18 : 16;
+        let finalQueue = WaveEngine.blendDiscoveryWithFavorites(ranked, profile, targetMood, queueLimit, {
           seenIds,
+          excludeIds: seenIds,
           recentPlayedIds,
           recentServedIds,
           recentSongKeys,
@@ -22140,8 +22126,9 @@
             timeoutMs: 2800
           });
           if (isCancelled()) return;
-          finalQueue = WaveEngine.blendDiscoveryWithFavorites(retry.ranked, profile, targetMood, 16, {
+          finalQueue = WaveEngine.blendDiscoveryWithFavorites(retry.ranked, profile, targetMood, queueLimit, {
             seenIds,
+            excludeIds: seenIds,
             recentPlayedIds,
             recentSongKeys,
             cursor: retryCursor,
@@ -22198,51 +22185,42 @@
       const cursor = waveSeedCursor++;
       const salt = waveSessionSalt;
 
-      let next = [];
-      if (mood === 'favorites') {
-        const remaining = isShuffle
-          ? queue.filter(track => !shufflePlayedTrackIds.has(String(track.id))).length
-          : queue.length - currentTrackIndex - 1;
-        next = WaveEngine.selectFavoriteWaveTracks(profile, 12, {
-          seenIds,
-          excludeIds: new Set(queue.slice(-4).map(t => String(t?.id)).filter(Boolean)),
-          recentPlayedIds,
-          recentServedIds,
-          recentSongKeys,
-          cursor,
-          salt,
-          precedingTrack: queue.at(-1),
-          isReplenish: true,
-          allowCycle: remaining <= 1
-        });
-      } else {
-        const { ranked } = await WaveEngine.collectWaveCandidates({
-          profile,
-          mood,
-          cursor,
-          salt,
-          api,
-          cache: waveCandidateCache,
-          seenIds,
-          recentPlayedIds,
-          recentServedIds,
-          recentSongKeys,
-          queueTracks: queue.slice(-6),
-          isReplenish: true,
-          maxQueueSeeds: 2,
-          timeoutMs: 3600
-        });
-        if (!isWaveActive || currentStationUrn !== 'my_wave' || currentQueue !== queue) return;
-        next = WaveEngine.blendDiscoveryWithFavorites(ranked, profile, mood, 12, {
-          seenIds,
-          recentPlayedIds,
-          recentServedIds,
-          recentSongKeys,
-          precedingTrack: queue.at(-1),
-          cursor,
-          salt
-        });
-      }
+      const remaining = isShuffle
+        ? queue.filter(track => !shufflePlayedTrackIds.has(String(track.id))).length
+        : queue.length - currentTrackIndex - 1;
+      const excludeIds = mood === 'favorites'
+        ? new Set(queue.slice(-4).map(t => String(t?.id)).filter(Boolean))
+        : new Set();
+
+      const { ranked } = await WaveEngine.collectWaveCandidates({
+        profile,
+        mood,
+        cursor,
+        salt,
+        api,
+        cache: waveCandidateCache,
+        seenIds,
+        recentPlayedIds,
+        recentServedIds,
+        recentSongKeys,
+        queueTracks: queue.slice(-6),
+        isReplenish: true,
+        maxQueueSeeds: 2,
+        timeoutMs: 3600
+      });
+      if (!isWaveActive || currentStationUrn !== 'my_wave' || currentQueue !== queue) return;
+      const next = WaveEngine.blendDiscoveryWithFavorites(ranked, profile, mood, 12, {
+        seenIds,
+        excludeIds,
+        recentPlayedIds,
+        recentServedIds,
+        recentSongKeys,
+        precedingTrack: queue.at(-1),
+        cursor,
+        salt,
+        isReplenish: true,
+        allowCycle: mood === 'favorites' ? remaining <= 1 : undefined
+      });
 
       if (!isWaveActive || currentStationUrn !== 'my_wave' || currentQueue !== queue) return;
       waveRefillAfter = Date.now() + (next.length ? 1500 : 10000);

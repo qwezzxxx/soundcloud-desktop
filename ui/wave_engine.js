@@ -438,6 +438,11 @@
     map.set(key, (map.get(key) || 0) + amount);
   }
 
+  function primaryArtistToken(track) {
+    const first = String(track?.artist || '').split(/\s*(?:,|&|×|\bfeat\.?\b|\bft\.?\b|\bw\/)\s*/i)[0];
+    return normalizeArtistToken(first || track?.artist);
+  }
+
   function buildTasteProfile(likedTracks, recentlyPlayed, fallbackTracks) {
     const rawLikes = Array.isArray(likedTracks) ? likedTracks : [];
     const validLikes = [];
@@ -485,8 +490,11 @@
     const tagWeights = new Map();
     const titleTokenWeights = new Map();
     const scriptCounts = new Map();
+    const likedUserIds = new Set();
+    const likedArtistKeys = new Set();
+    const likedArtistTokens = new Set();
 
-    const applyTrackSignals = (track, weight) => {
+    const applyTrackSignals = (track, weight, isLikedSignal = false) => {
       const artistKey = waveArtistKey(track);
       if (artistKey) {
         const entry = artistWeights.get(artistKey) || {
@@ -494,12 +502,25 @@
           name: track.artist || artistKey,
           userId: track.user_id ?? null,
           weight: 0,
-          count: 0
+          count: 0,
+          likedWeight: 0,
+          likedCount: 0
         };
         entry.weight += weight;
         entry.count += 1;
+        if (isLikedSignal) {
+          entry.likedWeight += weight;
+          entry.likedCount += 1;
+        }
         if (entry.userId == null && track.user_id != null) entry.userId = track.user_id;
         artistWeights.set(artistKey, entry);
+      }
+
+      if (isLikedSignal) {
+        if (artistKey) likedArtistKeys.add(artistKey);
+        const token = primaryArtistToken(track);
+        if (token && token.length >= 2) likedArtistTokens.add(token);
+        if (track.user_id != null) likedUserIds.add(String(track.user_id));
       }
 
       if (track.user_id != null) {
@@ -522,17 +543,18 @@
     };
 
     const totalPool = Math.max(1, pool.length - 1);
+    const poolIsLiked = validLikes.length > 0;
     pool.forEach((track, idx) => {
       const recency = validLikes.length > 1 ? 1.0 - 0.45 * (idx / totalPool) : 1.0;
       const recentBoost = recentWeightById.get(String(track.id)) || 0;
-      applyTrackSignals(track, recency + recentBoost);
+      applyTrackSignals(track, recency + recentBoost, poolIsLiked);
     });
 
     // Also incorporate recent non-liked listens lightly so current session taste refines recommendations
     if (validLikes.length) {
       recentTracks.slice(0, 20).forEach((track, idx) => {
         if (!likedIds.has(String(track.id))) {
-          applyTrackSignals(track, Math.max(0.15, 0.45 - idx * 0.02));
+          applyTrackSignals(track, Math.max(0.15, 0.45 - idx * 0.02), false);
         }
       });
     }
@@ -558,6 +580,11 @@
     const topArtists = Array.from(artistWeights.values())
       .sort((a, b) => b.weight - a.weight || b.count - a.count);
 
+    const likedArtistsOnly = topArtists.filter(a => a.likedCount > 0);
+    const topFavoriteArtists = (likedArtistsOnly.length ? likedArtistsOnly : topArtists)
+      .slice()
+      .sort((a, b) => (b.likedWeight - a.likedWeight) || (b.likedCount - a.likedCount) || (b.weight - a.weight));
+
     const topGenres = Array.from(normalizedGenres.entries())
       .sort((a, b) => b[1] - a[1]);
 
@@ -568,6 +595,9 @@
       hasLikes: validLikes.length > 0,
       likedTracks: validLikes,
       likedIds,
+      likedUserIds,
+      likedArtistKeys,
+      likedArtistTokens,
       pool,
       artistWeights,
       userIdWeights,
@@ -576,6 +606,7 @@
       titleTokenWeights,
       scriptShare,
       topArtists,
+      topFavoriteArtists,
       topGenres,
       topTags
     };
@@ -587,6 +618,38 @@
     if (artistKey && profile.artistWeights?.has(artistKey)) return true;
     if (track.user_id != null && profile.userIdWeights?.has(String(track.user_id))) return true;
     return false;
+  }
+
+  function isFavoriteArtistTrack(profile, track) {
+    if (!profile || !track) return false;
+    if (!profile.hasLikes) return isKnownLikedArtist(profile, track);
+    if (track.user_id != null && profile.likedUserIds?.has(String(track.user_id))) return true;
+    const artistKey = waveArtistKey(track);
+    if (artistKey && profile.likedArtistKeys?.has(artistKey)) return true;
+    const token = primaryArtistToken(track);
+    if (token && token.length >= 2 && profile.likedArtistTokens?.has(token)) return true;
+    return false;
+  }
+
+  function getFavoriteArtistEntry(profile, track) {
+    if (!profile || !track) return null;
+    const artistKey = waveArtistKey(track);
+    if (artistKey && profile.artistWeights?.has(artistKey)) {
+      return profile.artistWeights.get(artistKey);
+    }
+    if (track.user_id != null) {
+      const uid = String(track.user_id);
+      for (const entry of (profile.artistWeights?.values() || [])) {
+        if (entry.userId != null && String(entry.userId) === uid) return entry;
+      }
+    }
+    const token = primaryArtistToken(track);
+    if (token && token.length >= 2) {
+      for (const entry of (profile.artistWeights?.values() || [])) {
+        if (primaryArtistToken({ artist: entry.name }) === token) return entry;
+      }
+    }
+    return null;
   }
 
   function hashString(str) {
@@ -609,29 +672,29 @@
     const recentSeedArtists = options.recentSeedArtists || new Set();
     const dislikes = options.dislikes || null;
     const queueTracks = Array.isArray(options.queueTracks) ? options.queueTracks : [];
-    const maxQueueSeeds = Math.max(0, options.maxQueueSeeds ?? (queueTracks.length ? 1 : 0));
+    const isFavorites = target === 'favorites';
 
     const pool = profile?.pool || [];
     if (!pool.length) return [];
 
     const rawLikes = Array.isArray(profile?.likedTracks) ? profile.likedTracks : [];
-    const fullLikes = rawLikes.filter(t => t && t.id != null && !isAiSlopTrack(t));
-    const seedLikes = fullLikes.length ? fullLikes : rawLikes.filter(t => t && t.id != null && !isAiSlopTrack(t, { allowShort: true }));
+    const fullLikes = rawLikes.filter(t => t && t.id != null && !isAiSlopTrack(t) && !isDislikedTrack(t, dislikes));
+    const seedLikes = fullLikes.length
+      ? fullLikes
+      : rawLikes.filter(t => t && t.id != null && !isAiSlopTrack(t, { allowShort: true }) && !isDislikedTrack(t, dislikes));
 
-    // When only favorites are requested, prioritize fresh favorites directly
-    if (target === 'favorites') {
-      const fresh = seedLikes.filter(t => !recentPlayedIds.has(String(t.id)));
-      const source = fresh.length >= count ? fresh : seedLikes;
-      return source.slice(0, count);
-    }
+    const maxQueueSeeds = isFavorites
+      ? (seedLikes.length >= count ? 0 : Math.max(0, options.maxQueueSeeds ?? 0))
+      : Math.max(0, options.maxQueueSeeds ?? (queueTracks.length ? 1 : 0));
 
     const targeted = target === 'energetic' || target === 'calm' || target === 'sad';
-    const compatiblePool = pool.filter(t => !isAiSlopTrack(t) && waveMoodFit(t, target) >= 0);
+    const basePool = isFavorites && seedLikes.length ? seedLikes : pool;
+    const compatiblePool = basePool.filter(t => !isAiSlopTrack(t) && waveMoodFit(t, target) >= 0);
     const moodMatchedPool = targeted ? compatiblePool.filter(t => waveMoodFit(t, target) > 0) : [];
     const preferredPool = moodMatchedPool.length >= 1 ? moodMatchedPool : compatiblePool;
-    const nonSlopPool = preferredPool.length ? preferredPool : pool.filter(t => !isAiSlopTrack(t));
-    const fallbackPool = pool.filter(t => !isAiSlopTrack(t, { allowShort: true }) && waveMoodFit(t, target) >= 0);
-    const candidates = nonSlopPool.length ? nonSlopPool : (fallbackPool.length ? fallbackPool : pool.filter(t => !isAiSlopTrack(t, { allowShort: true })));
+    const nonSlopPool = preferredPool.length ? preferredPool : basePool.filter(t => !isAiSlopTrack(t));
+    const fallbackPool = basePool.filter(t => !isAiSlopTrack(t, { allowShort: true }) && waveMoodFit(t, target) >= 0);
+    const candidates = nonSlopPool.length ? nonSlopPool : (fallbackPool.length ? fallbackPool : basePool.filter(t => !isAiSlopTrack(t, { allowShort: true })));
 
     const seedRecencyOrder = new Map();
     let seedPos = 0;
@@ -739,6 +802,62 @@
     return seeds;
   }
 
+  function selectFavoriteWaveArtists(profile, options = {}) {
+    const count = Math.max(1, options.count || 5);
+    const cursor = options.cursor || 0;
+    const salt = options.salt || 0;
+    const recentFavoriteArtists = options.recentFavoriteArtists || new Set();
+    const dislikes = options.dislikes || null;
+    const source = Array.isArray(profile?.topFavoriteArtists) && profile.topFavoriteArtists.length
+      ? profile.topFavoriteArtists
+      : (profile?.topArtists || []);
+    if (!source.length) return [];
+
+    const recentOrder = new Map();
+    let pos = 0;
+    for (const key of recentFavoriteArtists) {
+      recentOrder.set(String(key), pos++);
+    }
+
+    const scored = [];
+    for (const entry of source) {
+      if (!entry || (!entry.artistKey && entry.userId == null)) continue;
+      const artistKey = entry.artistKey || String(entry.userId);
+      if (dislikes?.artistCounts && (dislikes.artistCounts.get(artistKey) || 0) >= 2) continue;
+      const token = primaryArtistToken({ artist: entry.name });
+      if (dislikes?.artistCounts && token && (dislikes.artistCounts.get(token) || 0) >= 2) continue;
+
+      const used = recentFavoriteArtists.has(artistKey);
+      const tier = used ? 1 : 0;
+      const recencyRank = used ? (recentOrder.get(artistKey) ?? 0) : 0;
+      const lw = entry.likedWeight || entry.weight || 0;
+      const lc = entry.likedCount || entry.count || 0;
+      const userIdBonus = entry.userId != null ? 4 : 0;
+      const jitter = ((hashString(`${artistKey}:${cursor}:${salt}`) % 23) - 11) * 0.9;
+      scored.push({
+        entry,
+        tier,
+        recencyRank,
+        score: lw * 10 + lc * 6 + userIdBonus + jitter
+      });
+    }
+
+    scored.sort((a, b) => a.tier - b.tier || a.recencyRank - b.recencyRank || b.score - a.score);
+    return scored.slice(0, count).map(item => item.entry);
+  }
+
+  function matchesFavoriteArtistEntry(track, artistEntry) {
+    if (!track || !artistEntry) return false;
+    if (artistEntry.userId != null && track.user_id != null && String(track.user_id) === String(artistEntry.userId)) {
+      return true;
+    }
+    const ak = waveArtistKey(track);
+    if (ak && artistEntry.artistKey && ak === artistEntry.artistKey) return true;
+    const targetToken = primaryArtistToken({ artist: artistEntry.name });
+    const trackToken = primaryArtistToken(track);
+    return Boolean(targetToken && targetToken.length >= 2 && trackToken === targetToken);
+  }
+
   function buildTasteSearchQueries(profile, mood, cursor = 0) {
     const target = normalizeWaveMood(mood);
     if (target === 'favorites') return [];
@@ -838,6 +957,7 @@
 
   function rankWaveCandidates(candidateMap, profile, mood, options = {}) {
     const target = normalizeWaveMood(mood);
+    const isFavorites = target === 'favorites';
     const targeted = target === 'energetic' || target === 'calm' || target === 'sad';
     const seenIds = options.seenIds || new Set();
     const recentPlayedIds = options.recentPlayedIds || new Set();
@@ -885,37 +1005,66 @@
       const artistKey = waveArtistKey(track);
       const artistEntry = artistKey ? profile.artistWeights.get(artistKey) : null;
       const knownLikedArtist = isKnownLikedArtist(profile, track);
+      const favArtist = isFavorites ? isFavoriteArtistTrack(profile, track) : false;
 
-      if (!allowLowEngagement && !profile.likedIds.has(sid) && !knownLikedArtist) {
+      if (!allowLowEngagement && !profile.likedIds.has(sid) && !(isFavorites ? favArtist : knownLikedArtist)) {
         const searchOnly = Boolean(entry.fromSearch && relatedCount === 0);
-        if (!hasCredibleDiscoveryEngagement(track, { fromSearch: searchOnly })) continue;
+        const minPlays = isFavorites ? (searchOnly ? 500 : 150) : undefined;
+        const minLikes = isFavorites ? (searchOnly ? 10 : 4) : undefined;
+        if (!hasCredibleDiscoveryEngagement(track, { fromSearch: searchOnly, minPlays, minLikes })) continue;
         if (track.duration_ms && track.duration_ms > 15 * 60 * 1000) continue;
       }
 
       let score = 0;
-      // 1. Collaborative similarity evidence from SoundCloud /related (capped so cluster hubs don't monopolize every wave)
-      if (relatedCount > 0) {
-        score += Math.max(4, 22 - bestRank * 0.6);
-        if (relatedCount > 1) {
-          score += Math.min(16, 8 * (relatedCount - 1));
+      if (isFavorites) {
+        // Favorites wave values (1) high-confidence similarity to liked seeds and (2) favorite artists' unliked tracks
+        if (relatedCount > 0) {
+          score += Math.max(8, 28 - bestRank * 0.75);
+          if (relatedCount > 1) {
+            score += Math.min(24, 12 * (relatedCount - 1));
+          }
         }
-      }
-      if (entry.fromHop && !knownLikedArtist) {
-        score += cursor > 0 ? 9 : 4;
-      }
-
-      // 2. Prioritize NEW similar artists instead of fixating on artists already in likes
-      if (!knownLikedArtist) {
-        score += relatedCount > 0 ? 18 : 6;
-      } else if (seedArtists.has(artistKey) || (artistEntry?.count || 0) >= 2) {
-        score -= 12;
+        if (entry.fromHop) {
+          score += 4;
+        }
+        if (favArtist) {
+          const favEntry = getFavoriteArtistEntry(profile, track) || artistEntry;
+          const lw = favEntry?.likedWeight ?? favEntry?.weight ?? 1;
+          const lc = favEntry?.likedCount ?? favEntry?.count ?? 1;
+          score += 18 + Math.min(24, lw * 4.5 + lc * 3.5);
+          if (entry.fromArtistCatalog) {
+            score += Math.max(2, 14 - (entry.bestCatalogRank ?? 20) * 0.6);
+          }
+        } else if (relatedCount === 0) {
+          score -= 18;
+        } else {
+          score += 8;
+        }
       } else {
-        score -= 4;
-      }
+        // 1. Collaborative similarity evidence from SoundCloud /related (capped so cluster hubs don't monopolize every wave)
+        if (relatedCount > 0) {
+          score += Math.max(4, 22 - bestRank * 0.6);
+          if (relatedCount > 1) {
+            score += Math.min(16, 8 * (relatedCount - 1));
+          }
+        }
+        if (entry.fromHop && !knownLikedArtist) {
+          score += cursor > 0 ? 9 : 4;
+        }
 
-      // 3. Search-only / artist-catalog tracks rank well when relevant
-      if (entry.fromSearch && relatedCount === 0) {
-        score -= 4;
+        // 2. Prioritize NEW similar artists instead of fixating on artists already in likes
+        if (!knownLikedArtist) {
+          score += relatedCount > 0 ? 18 : 6;
+        } else if (seedArtists.has(artistKey) || (artistEntry?.count || 0) >= 2) {
+          score -= 12;
+        } else {
+          score -= 4;
+        }
+
+        // 3. Search-only / artist-catalog tracks rank well when relevant
+        if (entry.fromSearch && relatedCount === 0) {
+          score -= 4;
+        }
       }
 
       // 4. User style alignment (genres, tags, title tokens, script, duration/beat-spam guard)
@@ -1182,8 +1331,231 @@
     });
   }
 
+  function composeFavoriteWaveQueue(discoveries, profile, limit = 18, options = {}) {
+    const seenIds = options.seenIds || new Set();
+    const excludeIds = options.excludeIds || new Set();
+    const recentPlayedIds = options.recentPlayedIds || new Set();
+    const recentServedIds = options.recentServedIds || new Set();
+    const recentSongKeys = options.recentSongKeys || null;
+    const precedingTrack = options.precedingTrack || null;
+    const cursor = options.cursor || 0;
+    const salt = options.salt || 0;
+    const isReplenish = Boolean(options.isReplenish);
+    const allowCycle = options.allowCycle !== undefined ? Boolean(options.allowCycle) : !isReplenish;
+    const dislikes = options.dislikes || null;
+
+    const likedIds = profile?.likedIds || new Set();
+    const likedSongKeys = collectSongKeys(profile?.likedTracks);
+    const blockedIds = new Set();
+    for (const id of seenIds) blockedIds.add(String(id));
+    for (const id of excludeIds) blockedIds.add(String(id));
+    for (const id of recentPlayedIds) blockedIds.add(String(id));
+
+    const discoverySongs = new Set([...(recentSongKeys || []), ...likedSongKeys]);
+    const seenDiscIds = new Set();
+    const artistFresh = [];
+    const artistServed = [];
+    const similarFresh = [];
+    const similarServed = [];
+
+    for (const track of (Array.isArray(discoveries) ? discoveries : [])) {
+      if (!track || track.id == null || isAiSlopTrack(track) || isDislikedTrack(track, dislikes)) continue;
+      const sid = String(track.id);
+      if (blockedIds.has(sid) || likedIds.has(sid) || seenDiscIds.has(sid)) continue;
+      if (hasMatchingSongKey(track, discoverySongs)) continue;
+      seenDiscIds.add(sid);
+      addTrackSongKeys(track, discoverySongs);
+      const bucketTarget = isFavoriteArtistTrack(profile, track)
+        ? (recentServedIds.has(sid) ? artistServed : artistFresh)
+        : (recentServedIds.has(sid) ? similarServed : similarFresh);
+      bucketTarget.push(track);
+    }
+
+    const artistTracks = [...artistFresh, ...artistServed];
+    const similarTracks = [...similarFresh, ...similarServed];
+
+    const likedPool = selectFavoriteWaveTracks(profile, limit, {
+      seenIds,
+      excludeIds,
+      recentPlayedIds,
+      recentServedIds,
+      recentSongKeys,
+      cursor,
+      salt,
+      precedingTrack,
+      isReplenish,
+      allowCycle: false,
+      dislikes
+    });
+
+    if (allowCycle) {
+      const neededForStart = !isReplenish && likedPool.length < Math.max(2, Math.round(limit * 0.35));
+      const neededForFill = (likedPool.length + artistTracks.length + similarTracks.length) < limit;
+      if (neededForStart || neededForFill) {
+        const extraLiked = selectFavoriteWaveTracks(profile, limit, {
+          seenIds,
+          excludeIds,
+          recentPlayedIds,
+          recentServedIds,
+          recentSongKeys,
+          cursor,
+          salt,
+          precedingTrack,
+          isReplenish,
+          allowCycle: true,
+          dislikes
+        });
+        const addedLikedIds = new Set(likedPool.map(t => String(t.id)));
+        for (const t of extraLiked) {
+          const sid = String(t.id);
+          if (addedLikedIds.has(sid)) continue;
+          if (isReplenish && !neededForFill && seenIds.has(sid)) continue;
+          likedPool.push(t);
+          addedLikedIds.add(sid);
+        }
+      }
+    }
+
+    const totalAvailable = likedPool.length + artistTracks.length + similarTracks.length;
+    if (!totalAvailable) return [];
+
+    const targetCount = Math.min(limit, totalAvailable);
+    const baseLiked = Math.round(targetCount * 0.38);
+    const baseArtist = Math.round(targetCount * 0.34);
+    const baseSimilar = Math.max(0, targetCount - baseLiked - baseArtist);
+
+    const quotas = {
+      liked: Math.min(likedPool.length, baseLiked),
+      artist: Math.min(artistTracks.length, baseArtist),
+      similar: Math.min(similarTracks.length, baseSimilar)
+    };
+
+    let remainingQuota = targetCount - (quotas.liked + quotas.artist + quotas.similar);
+    const avail = {
+      liked: likedPool.length,
+      artist: artistTracks.length,
+      similar: similarTracks.length
+    };
+    const fillOrder = ['artist', 'similar', 'liked'];
+    while (remainingQuota > 0) {
+      let progressed = false;
+      for (const key of fillOrder) {
+        if (remainingQuota <= 0) break;
+        if (quotas[key] < avail[key]) {
+          quotas[key] += 1;
+          remainingQuota -= 1;
+          progressed = true;
+        }
+      }
+      if (!progressed) break;
+    }
+
+    const pools = {
+      liked: [...likedPool],
+      artist: [...artistTracks],
+      similar: [...similarTracks]
+    };
+    const pickedCounts = { liked: 0, artist: 0, similar: 0 };
+    const artistCounts = new Map();
+    let previousArtists = new Set(waveEffectiveArtists(precedingTrack));
+    for (const art of previousArtists) {
+      artistCounts.set(art, 1);
+    }
+    const usedSongKeys = new Set(recentSongKeys || []);
+    const pickedIds = new Set();
+    const maxPerArtist = 2;
+
+    const takeFromBucket = (bucketKey, allowRepeatArtist) => {
+      const list = pools[bucketKey];
+      if (!list || !list.length) return null;
+
+      // Drop entries already picked or sharing a song key
+      for (let i = list.length - 1; i >= 0; i--) {
+        const item = list[i];
+        const sid = String(item?.id ?? '');
+        if (!sid || pickedIds.has(sid) || hasMatchingSongKey(item, usedSongKeys)) {
+          list.splice(i, 1);
+        }
+      }
+      if (!list.length) return null;
+
+      let chosenIdx = list.findIndex(item => {
+        const arts = waveEffectiveArtists(item);
+        if (arts.some(a => previousArtists.has(a))) return false;
+        return !arts.length || arts.every(a => (artistCounts.get(a) || 0) < maxPerArtist);
+      });
+
+      if (chosenIdx < 0) {
+        chosenIdx = list.findIndex(item => !waveEffectiveArtists(item).some(a => previousArtists.has(a)));
+      }
+
+      if (chosenIdx < 0 && allowRepeatArtist) {
+        chosenIdx = list.findIndex(item => {
+          const arts = waveEffectiveArtists(item);
+          return !arts.length || arts.every(a => (artistCounts.get(a) || 0) < maxPerArtist);
+        });
+        if (chosenIdx < 0) chosenIdx = 0;
+      }
+
+      if (chosenIdx < 0) return null;
+      const [picked] = list.splice(chosenIdx, 1);
+      return picked;
+    };
+
+    const schedule = ['liked', 'artist', 'similar'];
+    const ordered = [];
+    let step = 0;
+    while (ordered.length < targetCount) {
+      const hasAnyUnderQuota = schedule.some(b => pools[b].length > 0 && pickedCounts[b] < quotas[b]);
+      const eligibleBuckets = [];
+      for (let offset = 0; offset < schedule.length; offset++) {
+        const b = schedule[(step + offset) % schedule.length];
+        if (!pools[b].length) continue;
+        if (hasAnyUnderQuota && pickedCounts[b] >= quotas[b]) continue;
+        eligibleBuckets.push(b);
+      }
+      if (!eligibleBuckets.length) break;
+
+      let picked = null;
+      let chosenBucket = null;
+      for (const b of eligibleBuckets) {
+        picked = takeFromBucket(b, false);
+        if (picked) {
+          chosenBucket = b;
+          break;
+        }
+      }
+      if (!picked) {
+        for (const b of eligibleBuckets) {
+          picked = takeFromBucket(b, true);
+          if (picked) {
+            chosenBucket = b;
+            break;
+          }
+        }
+      }
+      if (!picked) break;
+
+      ordered.push(picked);
+      pickedCounts[chosenBucket] += 1;
+      pickedIds.add(String(picked.id));
+      addTrackSongKeys(picked, usedSongKeys);
+      const arts = waveEffectiveArtists(picked);
+      for (const art of arts) {
+        artistCounts.set(art, (artistCounts.get(art) || 0) + 1);
+      }
+      previousArtists = new Set(arts);
+      step += 1;
+    }
+
+    return ordered;
+  }
+
   function blendDiscoveryWithFavorites(discoveries, profile, mood, limit, options = {}) {
     const target = normalizeWaveMood(mood);
+    if (target === 'favorites') {
+      return composeFavoriteWaveQueue(discoveries, profile, limit, options);
+    }
     const seenIds = options.seenIds || new Set();
     const recentPlayedIds = options.recentPlayedIds || new Set();
     const recentServedIds = options.recentServedIds || new Set();
@@ -1288,6 +1660,7 @@
     const searchOffsets = new Map();
     const recentSeedIds = new Set();
     const recentSeedArtists = new Set();
+    const recentFavoriteArtists = new Set();
     const recentHopIds = new Set();
     const maxSeedHistory = 80;
     const maxArtistHistory = 40;
@@ -1313,6 +1686,7 @@
     return {
       recentSeedIds,
       recentSeedArtists,
+      recentFavoriteArtists,
       recentHopIds,
       hydrate(state = {}) {
         for (const id of (Array.isArray(state.seedIds) ? state.seedIds : [])) {
@@ -1320,6 +1694,9 @@
         }
         for (const art of (Array.isArray(state.seedArtists) ? state.seedArtists : [])) {
           pushOrderedSet(recentSeedArtists, art, maxArtistHistory);
+        }
+        for (const art of (Array.isArray(state.favoriteArtists) ? state.favoriteArtists : [])) {
+          pushOrderedSet(recentFavoriteArtists, art, maxArtistHistory);
         }
         for (const id of (Array.isArray(state.hopIds) ? state.hopIds : [])) {
           pushOrderedSet(recentHopIds, id, maxHopHistory);
@@ -1329,6 +1706,7 @@
         return {
           seedIds: Array.from(recentSeedIds),
           seedArtists: Array.from(recentSeedArtists),
+          favoriteArtists: Array.from(recentFavoriteArtists),
           hopIds: Array.from(recentHopIds)
         };
       },
@@ -1338,6 +1716,12 @@
           pushOrderedSet(recentSeedIds, s.id, maxSeedHistory);
           const art = waveArtistKey(s);
           if (art) pushOrderedSet(recentSeedArtists, art, maxArtistHistory);
+        }
+      },
+      rememberFavoriteArtists(artists) {
+        for (const a of artists || []) {
+          const key = a?.artistKey || (a?.userId != null ? String(a.userId) : '');
+          if (key) pushOrderedSet(recentFavoriteArtists, key, maxArtistHistory);
         }
       },
       rememberHops(hops) {
@@ -1369,12 +1753,23 @@
         }
         return sources;
       },
+      getCachedArtistSources(userIds) {
+        const sources = [];
+        const now = Date.now();
+        for (const [id, entry] of artistTracks) {
+          if ((!userIds || userIds.has(String(id))) && now - entry.at < ttlMs) {
+            sources.push({ key: `favart:${id}`, list: entry.data, isRelated: false, fromArtistCatalog: true });
+          }
+        }
+        return sources;
+      },
       clear() {
         related.clear();
         artistTracks.clear();
         searchOffsets.clear();
         recentSeedIds.clear();
         recentSeedArtists.clear();
+        recentFavoriteArtists.clear();
         recentHopIds.clear();
       }
     };
@@ -1390,6 +1785,7 @@
         sources: new Set(),
         relatedCount: 0,
         bestRank: 99,
+        bestCatalogRank: 99,
         seedMoodHits: 0,
         fromHop: false,
         fromArtistCatalog: false,
@@ -1407,6 +1803,9 @@
     if (meta.isRelated && typeof meta.rank === 'number' && meta.rank < entry.bestRank) {
       entry.bestRank = meta.rank;
     }
+    if (meta.fromArtistCatalog && typeof meta.rank === 'number' && meta.rank < entry.bestCatalogRank) {
+      entry.bestCatalogRank = meta.rank;
+    }
     if (meta.fromHop) entry.fromHop = true;
     if (meta.fromArtistCatalog) entry.fromArtistCatalog = true;
     if (meta.fromSearch) entry.fromSearch = true;
@@ -1419,6 +1818,31 @@
       Promise.allSettled(tasks),
       new Promise(resolve => { timer = setTimeout(resolve, timeoutMs); })
     ]).finally(() => clearTimeout(timer));
+  }
+
+  async function fetchFavoriteArtistCandidates(artistEntry, waveCache, api, candidateMap) {
+    if (!artistEntry) return;
+    let list = [];
+    let fromSearch = false;
+    if (artistEntry.userId != null) {
+      list = await waveCache.getArtistTracks(artistEntry.userId, api, 30);
+    }
+    if (!list.length && artistEntry.name) {
+      const offset = waveCache.nextSearchOffset(`artist:${artistEntry.artistKey || artistEntry.name}`, 20, 40);
+      const rawSearch = await invokeSoundCloudSearch(api, artistEntry.name, offset);
+      list = rawSearch.filter(t => matchesFavoriteArtistEntry(t, artistEntry));
+      fromSearch = true;
+    }
+    const sourceTag = artistEntry.userId != null ? artistEntry.userId : artistEntry.artistKey;
+    list.slice(0, 25).forEach((track, rank) => {
+      recordCandidate(candidateMap, track, {
+        sourceKey: `favart:${sourceTag}`,
+        isRelated: false,
+        rank,
+        fromArtistCatalog: true,
+        fromSearch
+      });
+    });
   }
 
   async function collectWaveCandidates({
@@ -1439,6 +1863,7 @@
     timeoutMs = 3200
   }) {
     const target = normalizeWaveMood(mood);
+    const isFavorites = target === 'favorites';
     const targeted = target === 'energetic' || target === 'calm' || target === 'sad';
     const waveCache = cache || createWaveCache();
     const seeds = selectTasteSeeds(profile, target, {
@@ -1454,19 +1879,30 @@
     });
     waveCache.rememberSeeds(seeds);
 
+    const favArtists = isFavorites
+      ? selectFavoriteWaveArtists(profile, {
+          count: 5,
+          cursor,
+          salt,
+          recentFavoriteArtists: waveCache.recentFavoriteArtists,
+          dislikes
+        })
+      : [];
+    if (favArtists.length) {
+      waveCache.rememberFavoriteArtists(favArtists);
+    }
+
     const candidateMap = new Map();
     const seedIds = new Set(seeds.map(s => String(s.id)));
     const seedArtists = new Set(seeds.map(waveArtistKey).filter(Boolean));
     const likedSongKeys = collectSongKeys(profile?.likedTracks);
     const blockedSongKeys = new Set(recentSongKeys || []);
-    if (target !== 'favorites') {
-      for (const k of likedSongKeys) blockedSongKeys.add(k);
-    }
+    for (const k of likedSongKeys) blockedSongKeys.add(k);
 
-    // 1. Primary wave discovery: parallel SoundCloud /related across diverse taste seeds.
-    // For targeted moods (sad/calm/energetic), also run targeted search immediately when user likes lack mood seeds.
+    // 1. Primary wave discovery: parallel SoundCloud /related across diverse taste seeds,
+    // plus favorite artists' catalogs when in Favorites mode or targeted search when needed.
     const moodSeedCount = targeted ? seeds.filter(s => waveMoodFit(s, target) >= 1).length : seeds.length;
-    const primaryQueryLimit = seeds.length === 0 ? 2 : ((targeted && moodSeedCount < 3) ? 2 : 0);
+    const primaryQueryLimit = !isFavorites && (seeds.length === 0 ? 2 : ((targeted && moodSeedCount < 3) ? 2 : 0));
     const primaryQueries = primaryQueryLimit > 0
       ? buildTasteSearchQueries(profile, target, cursor).slice(0, primaryQueryLimit)
       : [];
@@ -1484,6 +1920,7 @@
           });
         });
       })()),
+      ...favArtists.map(artistEntry => fetchFavoriteArtistCandidates(artistEntry, waveCache, api, candidateMap)),
       ...primaryQueries.map(q => (async () => {
         const offset = waveCache.nextSearchOffset(q);
         const list = await invokeSoundCloudSearch(api, q, offset);
@@ -1516,14 +1953,19 @@
 
     let ranked = rankWaveCandidates(candidateMap, profile, target, rankOpts);
 
-    // 2. Branch outward via 2nd-hop /related through UNFAMILIAR tracks, unfamiliar artist catalogs & paginated search
+    // 2. Branch outward via 2nd-hop /related through UNFAMILIAR tracks, extra artist catalogs & paginated search
+    const favArtistMatchCount = isFavorites ? ranked.filter(t => isFavoriteArtistTrack(profile, t)).length : 0;
+    const similarMatchCount = isFavorites ? (ranked.length - favArtistMatchCount) : 0;
     const unfamiliarCount = ranked.filter(t => !isKnownLikedArtist(profile, t)).length;
     const moodMatchedCount = targeted ? ranked.filter(t => waveMoodFit(t, target) > 0).length : unfamiliarCount;
-    if (ranked.length < (targeted ? 20 : 32) || unfamiliarCount < 24 || (targeted && moodMatchedCount < 18) || cursor > 0 || isReplenish) {
+    const needsFavoritesExpansion = isFavorites && (favArtistMatchCount < 8 || similarMatchCount < 10);
+    const needsGeneralExpansion = !isFavorites && (ranked.length < (targeted ? 20 : 32) || unfamiliarCount < 24 || (targeted && moodMatchedCount < 18) || cursor > 0 || isReplenish);
+
+    if (needsFavoritesExpansion || needsGeneralExpansion) {
       const expansionTasks = [];
       const secondHopPool = ranked.filter(t =>
         !seedIds.has(String(t.id))
-        && !isKnownLikedArtist(profile, t)
+        && !(isFavorites ? isFavoriteArtistTrack(profile, t) : isKnownLikedArtist(profile, t))
         && !waveCache.recentHopIds.has(String(t.id))
         && hasCredibleDiscoveryEngagement(t, { minPlays: 300, minLikes: 8 }));
       const hopFallback = ranked.filter(t =>
@@ -1533,7 +1975,7 @@
       const hopSource = secondHopPool.length ? secondHopPool : (hopFallback.length ? hopFallback : ranked.filter(t => !seedIds.has(String(t.id))));
       const secondHopSeeds = hopSource
         .filter(t => !targeted || waveMoodFit(t, target) > 0)
-        .slice(0, (cursor > 0 || isReplenish) ? 3 : 2);
+        .slice(0, isFavorites ? (similarMatchCount < 10 ? 2 : 0) : ((cursor > 0 || isReplenish) ? 3 : 2));
 
       waveCache.rememberHops(secondHopSeeds);
 
@@ -1553,26 +1995,43 @@
         })());
       }
 
-      const artistHop = secondHopSeeds.find(t =>
-        t?.user_id != null
-        && !isKnownLikedArtist(profile, t)
-        && hasCredibleDiscoveryEngagement(t, { minPlays: 300, minLikes: 8 }));
-      if (artistHop && (unfamiliarCount < 24 || cursor > 0)) {
-        expansionTasks.push((async () => {
-          const list = await waveCache.getArtistTracks(artistHop.user_id, api, 20);
-          list.slice(0, 15).forEach((track, rank) => {
-            recordCandidate(candidateMap, track, {
-              sourceKey: `art:${artistHop.user_id}`,
-              isRelated: false,
-              rank: rank + 6,
-              fromArtistCatalog: true,
-              fromHop: true
+      if (isFavorites && favArtistMatchCount < 8) {
+        const usedArtistKeys = new Set(favArtists.map(a => a.artistKey || String(a.userId)));
+        const extraFavArtists = selectFavoriteWaveArtists(profile, {
+          count: 8,
+          cursor: cursor + 1,
+          salt,
+          recentFavoriteArtists: waveCache.recentFavoriteArtists,
+          dislikes
+        }).filter(a => !usedArtistKeys.has(a.artistKey || String(a.userId))).slice(0, 2);
+        if (extraFavArtists.length) {
+          waveCache.rememberFavoriteArtists(extraFavArtists);
+          for (const extraArtist of extraFavArtists) {
+            expansionTasks.push(fetchFavoriteArtistCandidates(extraArtist, waveCache, api, candidateMap));
+          }
+        }
+      } else if (!isFavorites) {
+        const artistHop = secondHopSeeds.find(t =>
+          t?.user_id != null
+          && !isKnownLikedArtist(profile, t)
+          && hasCredibleDiscoveryEngagement(t, { minPlays: 300, minLikes: 8 }));
+        if (artistHop && (unfamiliarCount < 24 || cursor > 0)) {
+          expansionTasks.push((async () => {
+            const list = await waveCache.getArtistTracks(artistHop.user_id, api, 20);
+            list.slice(0, 15).forEach((track, rank) => {
+              recordCandidate(candidateMap, track, {
+                sourceKey: `art:${artistHop.user_id}`,
+                isRelated: false,
+                rank: rank + 6,
+                fromArtistCatalog: true,
+                fromHop: true
+              });
             });
-          });
-        })());
+          })());
+        }
       }
 
-      if (ranked.length < (targeted ? 12 : 10)) {
+      if (!isFavorites && ranked.length < (targeted ? 12 : 10)) {
         const fallbackQueries = buildTasteSearchQueries(profile, target, cursor + 1)
           .filter(q => !primaryQueries.includes(q))
           .slice(0, 2);
@@ -1961,18 +2420,20 @@
     const seedIds = new Set(profile.pool.map(track => String(track.id)));
     const poolSources = [
       ...(cache?.getRelatedSources?.(seedIds) || []),
+      ...(target === 'favorites' ? (cache?.getCachedArtistSources?.(profile.likedUserIds) || []) : []),
       { list: sessionTracks, key: 'session', isRelated: false },
       { list: mixedTracks, key: 'mixed', isRelated: false }
     ];
     for (const src of poolSources) {
       if (!Array.isArray(src.list)) continue;
       src.list.forEach((track, rank) => {
-        if (!src.isRelated && !isKnownLikedArtist(profile, track)
+        if (!src.isRelated && !src.fromArtistCatalog && !isKnownLikedArtist(profile, track)
           && !profile.genreWeights.has(waveGenreKey(track))
           && !parseTrackTags(track?.tag_list).some(tag => profile.tagWeights.has(tag))) return;
         recordCandidate(candidateMap, track, {
           sourceKey: src.key,
           isRelated: src.isRelated,
+          fromArtistCatalog: Boolean(src.fromArtistCatalog),
           rank
         });
       });
@@ -1980,9 +2441,7 @@
 
     const likedSongKeys = collectSongKeys(profile?.likedTracks);
     const blockedSongKeys = new Set(recentSongKeys || []);
-    if (target !== 'favorites') {
-      for (const k of likedSongKeys) blockedSongKeys.add(k);
-    }
+    for (const k of likedSongKeys) blockedSongKeys.add(k);
 
     const rankOpts = {
       seenIds,
@@ -1997,6 +2456,10 @@
       dislikes
     };
     const ranked = rankWaveCandidates(candidateMap, profile, target, rankOpts);
+
+    if (target === 'favorites' && ranked.length < 4) {
+      return [];
+    }
 
     if (target === 'new') {
       return orderWaveRecommendations(ranked, limit, null, false, 1, { cursor, salt, diversifyWindow: 4 });
@@ -2030,12 +2493,15 @@
     waveTrackMood,
     waveMoodFit,
     buildTasteProfile,
+    isFavoriteArtistTrack,
     selectTasteSeeds,
+    selectFavoriteWaveArtists,
     buildTasteSearchQueries,
     trackFreshnessScore,
     rankWaveCandidates,
     orderWaveRecommendations,
     selectFavoriteWaveTracks,
+    composeFavoriteWaveQueue,
     blendDiscoveryWithFavorites,
     createWaveCache,
     collectWaveCandidates,
