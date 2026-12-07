@@ -30,11 +30,9 @@ const GST_FORMAT_TIME: c_int = 3;
 const GST_SEEK_FLAG_FLUSH: c_int = 1;
 const GST_SEEK_FLAG_KEY_UNIT: c_int = 4;
 
-const GST_MESSAGE_EOS: u64 = 1;
-const GST_MESSAGE_ERROR: u64 = 2;
-const GST_MESSAGE_ELEMENT: u64 = 32_768;
-const GST_MESSAGE_DURATION_CHANGED: u64 = 262_144;
-const GST_MESSAGE_ASYNC_DONE: u64 = 2_097_152;
+const GST_MESSAGE_EOS: c_uint = 1;
+const GST_MESSAGE_ERROR: c_uint = 2;
+const GST_MESSAGE_ELEMENT: c_uint = 32_768;
 
 const GST_PLAY_FLAG_AUDIO: c_uint = 0x0002;
 const GST_PLAY_FLAG_SOFT_VOLUME: c_uint = 0x0010;
@@ -66,7 +64,7 @@ struct GstApi {
     gst_element_query_duration: unsafe extern "C" fn(*mut c_void, c_int, *mut i64) -> c_int,
     gst_element_seek_simple: unsafe extern "C" fn(*mut c_void, c_int, c_int, i64) -> c_int,
     gst_element_get_bus: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
-    gst_bus_pop_filtered: unsafe extern "C" fn(*mut c_void, u64) -> *mut c_void,
+    gst_bus_pop_filtered: unsafe extern "C" fn(*mut c_void, c_uint) -> *mut c_void,
     gst_message_get_structure: unsafe extern "C" fn(*mut c_void) -> *const c_void,
     gst_structure_has_name: unsafe extern "C" fn(*const c_void, *const c_char) -> c_int,
     gst_structure_get_value: unsafe extern "C" fn(*const c_void, *const c_char) -> *const c_void,
@@ -151,6 +149,7 @@ struct GstSlot {
     position_s: f64,
     duration_s: f64,
     spectrum: [f32; 24],
+    has_spectrum: bool,
 }
 
 unsafe impl Send for GstSlot {}
@@ -242,6 +241,7 @@ impl GstSlot {
                 position_s: 0.0,
                 duration_s: 0.0,
                 spectrum: [0.0; 24],
+                has_spectrum: false,
             };
             slot.configure_bands(gains);
             slot.apply_norm(norm_enabled);
@@ -346,6 +346,7 @@ impl GstSlot {
         self.position_s = 0.0;
         self.duration_s = 0.0;
         self.spectrum = [0.0; 24];
+        self.has_spectrum = false;
         Ok(())
     }
 
@@ -394,6 +395,7 @@ impl GstSlot {
         self.position_s = 0.0;
         self.duration_s = 0.0;
         self.spectrum = [0.0; 24];
+        self.has_spectrum = false;
     }
 
     fn seek(&mut self, time_s: f64) {
@@ -417,47 +419,29 @@ impl GstSlot {
         if let Ok(api) = gst_api() {
             unsafe {
                 if !self.bus.is_null() {
+                    let mask = GST_MESSAGE_EOS | GST_MESSAGE_ERROR | GST_MESSAGE_ELEMENT;
                     loop {
-                        let msg = (api.gst_bus_pop_filtered)(self.bus, GST_MESSAGE_EOS);
-                        if msg.is_null() {
-                            break;
-                        }
-                        (api.gst_mini_object_unref)(msg);
-                        self.ended = true;
-                        self.paused = true;
-                        (api.gst_element_set_state)(self.playbin, GST_STATE_PAUSED);
-                    }
-                    loop {
-                        let msg = (api.gst_bus_pop_filtered)(self.bus, GST_MESSAGE_ERROR);
-                        if msg.is_null() {
-                            break;
-                        }
-                        (api.gst_mini_object_unref)(msg);
-                        self.error = Some("GStreamer playback error".to_string());
-                        self.paused = true;
-                        (api.gst_element_set_state)(self.playbin, GST_STATE_NULL);
-                    }
-                    loop {
-                        let msg = (api.gst_bus_pop_filtered)(
-                            self.bus,
-                            GST_MESSAGE_ASYNC_DONE | GST_MESSAGE_DURATION_CHANGED,
-                        );
-                        if msg.is_null() {
-                            break;
-                        }
-                        (api.gst_mini_object_unref)(msg);
-                    }
-                    loop {
-                        let msg = (api.gst_bus_pop_filtered)(self.bus, GST_MESSAGE_ELEMENT);
+                        let msg = (api.gst_bus_pop_filtered)(self.bus, mask);
                         if msg.is_null() {
                             break;
                         }
                         let st = (api.gst_message_get_structure)(msg);
-                        if !st.is_null()
-                            && (api.gst_structure_has_name)(
-                                st,
-                                b"spectrum\0".as_ptr() as *const c_char,
-                            ) != 0
+                        if st.is_null() {
+                            self.ended = true;
+                            self.paused = true;
+                            (api.gst_element_set_state)(self.playbin, GST_STATE_PAUSED);
+                        } else if (api.gst_structure_has_name)(
+                            st,
+                            b"GstMessageError\0".as_ptr() as *const c_char,
+                        ) != 0
+                        {
+                            self.error = Some("GStreamer playback error".to_string());
+                            self.paused = true;
+                            (api.gst_element_set_state)(self.playbin, GST_STATE_NULL);
+                        } else if (api.gst_structure_has_name)(
+                            st,
+                            b"spectrum\0".as_ptr() as *const c_char,
+                        ) != 0
                         {
                             let mag_val = (api.gst_structure_get_value)(
                                 st,
@@ -467,8 +451,8 @@ impl GstSlot {
                                 let count = (api.gst_value_list_get_size)(mag_val) as usize;
                                 if count >= 16 {
                                     let bin_hz = 24000.0 / (count as f64);
+                                    let ratio: f64 = (700.0 + 15000.0) / (700.0 + 35.0);
                                     for (i, slot_bin) in self.spectrum.iter_mut().enumerate() {
-                                        let ratio: f64 = (700.0 + 15000.0) / (700.0 + 35.0);
                                         let lo = 700.0
                                             * ((1.0 + 35.0 / 700.0)
                                                 * ratio.powf((i as f64) / 24.0)
@@ -496,6 +480,7 @@ impl GstSlot {
                                         }
                                         *slot_bin = ((peak + 78.0) / 68.0).clamp(0.0, 1.0);
                                     }
+                                    self.has_spectrum = true;
                                 }
                             }
                         }
@@ -525,7 +510,7 @@ impl GstSlot {
             paused: self.paused,
             ended: self.ended,
             error: self.error.clone(),
-            spectrum: if self.paused {
+            spectrum: if self.paused || !self.has_spectrum {
                 Vec::new()
             } else {
                 self.spectrum.to_vec()
@@ -802,6 +787,44 @@ mod tests {
         let st = linux_audio_get_state(0).expect("get_state should succeed");
         assert!(st.paused);
         assert_eq!(st.error, None);
+        let sr = 22050u32;
+        let n = sr;
+        let data_len = n * 2;
+        let mut wav = Vec::with_capacity(44 + data_len as usize);
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + data_len).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&sr.to_le_bytes());
+        wav.extend_from_slice(&(sr * 2).to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&data_len.to_le_bytes());
+        for i in 0..n {
+            let s = ((2.0 * std::f64::consts::PI * 440.0 * (i as f64) / (sr as f64)).sin()
+                * 24000.0) as i16;
+            wav.extend_from_slice(&s.to_le_bytes());
+        }
+        let mut tmp = tempfile::Builder::new()
+            .suffix(".wav")
+            .tempfile()
+            .expect("create temp wav");
+        std::io::Write::write_all(&mut tmp, &wav).expect("write wav");
+        let uri = format!("file://{}", tmp.path().display());
+        linux_audio_set_volume(0, 0.0, true).expect("mute");
+        linux_audio_set_src(0, uri).expect("set_src");
+        linux_audio_play(0).expect("play");
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let st2 = linux_audio_get_state(0).expect("state2");
+        assert_eq!(st2.spectrum.len(), 24);
+        assert!(
+            st2.spectrum.iter().any(|&v| v > 0.1),
+            "expected active spectrum: {:?}",
+            st2.spectrum
+        );
         linux_audio_stop(0).expect("stop should succeed");
     }
 }

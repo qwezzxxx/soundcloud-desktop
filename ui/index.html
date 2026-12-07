@@ -10569,6 +10569,7 @@
           srcGeneration++;
           const gen = srcGeneration;
           stopPoll();
+          if (audioEngine === wrapper) latestLinuxSpectrum = null;
           src = val ? String(val) : '';
           paused = true;
           ended = false;
