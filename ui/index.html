@@ -10447,10 +10447,176 @@
 
 
 
-    const playbackAudio = [
-      document.getElementById('audio-engine'),
-      document.getElementById('secondary-audio-engine'),
-    ];
+    const hasLinuxNativeAudio = isPlatformLinux && !!(window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke);
+    function createLinuxAudioElement(slotIndex) {
+      const target = new EventTarget();
+      let src = '';
+      let paused = true;
+      let ended = false;
+      let seeking = false;
+      let duration = NaN;
+      let currentTime = 0;
+      let volume = 0.8;
+      let muted = false;
+      let playbackRate = 1;
+      let metadataFired = false;
+      let pollTimer = null;
+      let srcGeneration = 0;
+      let pendingSrcPromise = Promise.resolve();
+      const invoke = window.__TAURI__.core.invoke;
+
+      const stopPoll = () => {
+        if (pollTimer !== null) {
+          clearInterval(pollTimer);
+          pollTimer = null;
+        }
+      };
+
+      const startPoll = () => {
+        if (pollTimer !== null) return;
+        const gen = srcGeneration;
+        pollTimer = setInterval(async () => {
+          if (paused || !src || gen !== srcGeneration) {
+            stopPoll();
+            return;
+          }
+          try {
+            const st = await invoke('linux_audio_get_state', { slot: slotIndex });
+            if (gen !== srcGeneration) return;
+            if (st.error) {
+              paused = true;
+              stopPoll();
+              target.dispatchEvent(new Event('error'));
+              return;
+            }
+            if (Number.isFinite(st.duration) && st.duration > 0) {
+              duration = st.duration;
+              if (!metadataFired) {
+                metadataFired = true;
+                target.dispatchEvent(new Event('loadedmetadata'));
+              }
+            }
+            if (!seeking && Number.isFinite(st.position)) {
+              currentTime = st.position;
+            }
+            target.dispatchEvent(new Event('timeupdate'));
+            if (st.ended && !ended) {
+              ended = true;
+              paused = true;
+              stopPoll();
+              target.dispatchEvent(new Event('ended'));
+            }
+          } catch (_) {}
+        }, 150);
+      };
+
+      return {
+        addEventListener: (...args) => target.addEventListener(...args),
+        removeEventListener: (...args) => target.removeEventListener(...args),
+        dispatchEvent: (ev) => target.dispatchEvent(ev),
+        removeAttribute: (name) => {
+          if (name === 'src') {
+            srcGeneration++;
+            stopPoll();
+            src = '';
+            paused = true;
+            ended = false;
+            duration = NaN;
+            currentTime = 0;
+            metadataFired = false;
+            invoke('linux_audio_stop', { slot: slotIndex }).catch(() => {});
+          }
+        },
+        load: () => {
+          if (!src) {
+            invoke('linux_audio_stop', { slot: slotIndex }).catch(() => {});
+          }
+        },
+        play: async () => {
+          if (!src) return;
+          const gen = srcGeneration;
+          paused = false;
+          ended = false;
+          await pendingSrcPromise;
+          if (gen !== srcGeneration || paused || !src) return;
+          await invoke('linux_audio_set_volume', { slot: slotIndex, volume, muted }).catch(() => {});
+          await invoke('linux_audio_play', { slot: slotIndex });
+          if (gen !== srcGeneration || paused || !src) return;
+          target.dispatchEvent(new Event('play'));
+          target.dispatchEvent(new Event('playing'));
+          startPoll();
+        },
+        pause: () => {
+          paused = true;
+          stopPoll();
+          invoke('linux_audio_pause', { slot: slotIndex }).catch(() => {});
+          target.dispatchEvent(new Event('pause'));
+        },
+        get src() { return src; },
+        set src(val) {
+          srcGeneration++;
+          const gen = srcGeneration;
+          stopPoll();
+          src = val ? String(val) : '';
+          paused = true;
+          ended = false;
+          duration = NaN;
+          currentTime = 0;
+          metadataFired = false;
+          if (src) {
+            pendingSrcPromise = invoke('linux_audio_set_src', { slot: slotIndex, uri: src }).catch(() => {
+              if (gen === srcGeneration) target.dispatchEvent(new Event('error'));
+            });
+          } else {
+            pendingSrcPromise = invoke('linux_audio_stop', { slot: slotIndex }).catch(() => {});
+          }
+        },
+        get currentSrc() { return src; },
+        get paused() { return paused; },
+        get ended() { return ended; },
+        get seeking() { return seeking; },
+        get duration() { return Number.isFinite(duration) && duration > 0 ? duration : NaN; },
+        get currentTime() { return currentTime; },
+        set currentTime(val) {
+          const t = Math.max(0, Number(val) || 0);
+          currentTime = t;
+          ended = false;
+          seeking = true;
+          target.dispatchEvent(new Event('seeking'));
+          invoke('linux_audio_seek', { slot: slotIndex, timeS: t })
+            .catch(() => {})
+            .finally(() => {
+              seeking = false;
+              target.dispatchEvent(new Event('seeked'));
+              target.dispatchEvent(new Event('timeupdate'));
+            });
+        },
+        get volume() { return volume; },
+        set volume(val) {
+          volume = Math.max(0, Math.min(1, Number(val) || 0));
+          invoke('linux_audio_set_volume', { slot: slotIndex, volume, muted }).catch(() => {});
+        },
+        get muted() { return muted; },
+        set muted(val) {
+          muted = !!val;
+          invoke('linux_audio_set_volume', { slot: slotIndex, volume, muted }).catch(() => {});
+        },
+        get playbackRate() { return playbackRate; },
+        set playbackRate(val) { playbackRate = Number(val) || 1; },
+        get crossOrigin() { return null; },
+        set crossOrigin(_) {},
+      };
+    }
+
+    const playbackAudio = hasLinuxNativeAudio
+      ? [createLinuxAudioElement(0), createLinuxAudioElement(1)]
+      : [
+          document.getElementById('audio-engine'),
+          document.getElementById('secondary-audio-engine'),
+        ];
+    if (hasLinuxNativeAudio) {
+      window.__TAURI__.core.invoke('linux_audio_init').catch(console.warn);
+    }
     if (!isPlatformLinux) {
       for (const media of playbackAudio) {
         if (media) media.crossOrigin = "anonymous";
@@ -26470,6 +26636,7 @@
 
 
 
+      if (typeof syncLinuxAudioEq === 'function') syncLinuxAudioEq(p);
       selectEqPreset(customGains ? null : preset);
     }
 
@@ -26497,11 +26664,29 @@
 
 
 
+    function syncLinuxAudioEq(gainsObj) {
+      if (!isPlatformLinux || !window.__TAURI__?.core?.invoke || !gainsObj) return;
+      const arr = [
+        Number(gainsObj.b60) || 0,
+        Number(gainsObj.b250) || 0,
+        Number(gainsObj.b1k) || 0,
+        Number(gainsObj.b4k) || 0,
+        Number(gainsObj.b12k) || 0,
+      ];
+      window.__TAURI__.core.invoke('linux_audio_set_eq', { gains: arr }).catch(() => {});
+    }
+
+    function syncLinuxAudioNorm(enabled) {
+      if (!isPlatformLinux || !window.__TAURI__?.core?.invoke) return;
+      window.__TAURI__.core.invoke('linux_audio_set_norm', { enabled: !!enabled }).catch(() => {});
+    }
+
     function toggleAudioNormalization(enabled) {
       normalizationEnabled = enabled;
       try {
         localStorage.setItem('sc_audio_normalization', String(enabled));
       } catch (_) {}
+      syncLinuxAudioNorm(enabled);
       if (!compressorNode || !audioCtx) return;
       const now = audioCtx.currentTime;
       compressorNode.threshold.cancelScheduledValues(now);
@@ -28339,6 +28524,7 @@
         try {
           localStorage.setItem('sc_eq_custom_gains', JSON.stringify(gains));
         } catch (_) {}
+        if (typeof syncLinuxAudioEq === 'function') syncLinuxAudioEq(gains);
       });
 
 
@@ -28401,9 +28587,12 @@
     applyEqPreset(savedEqPreset, customEqGains);
 
     if (normToggle) {
+      const normUnsupported = isPlatformLinux && !hasLinuxNativeAudio;
       normToggle.checked = normalizationEnabled;
-      normToggle.disabled = isPlatformLinux;
-      if (isPlatformLinux) normToggle.parentElement.title = 'Нормализация недоступна в Linux';
+      normToggle.disabled = normUnsupported;
+      if (normUnsupported) normToggle.parentElement.title = 'Нормализация недоступна в Linux';
+      else normToggle.parentElement.title = '';
+      syncLinuxAudioNorm(normalizationEnabled);
       normToggle.addEventListener('change', () => toggleAudioNormalization(normToggle.checked));
     }
 

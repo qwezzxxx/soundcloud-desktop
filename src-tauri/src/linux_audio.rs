@@ -1,0 +1,728 @@
+use serde::Serialize;
+
+#[derive(Serialize, Clone, Debug)]
+pub struct LinuxAudioState {
+    pub position: f64,
+    pub duration: f64,
+    pub paused: bool,
+    pub ended: bool,
+    pub error: Option<String>,
+}
+
+#[cfg(target_os = "linux")]
+mod imp {
+    use super::LinuxAudioState;
+    use std::ffi::{CStr, CString};
+    use std::os::raw::{c_char, c_double, c_int, c_uint, c_void};
+    use std::ptr;
+    use std::sync::{Mutex, OnceLock};
+
+const RTLD_LAZY: c_int = 1;
+const RTLD_GLOBAL: c_int = 0x100;
+
+const GST_STATE_NULL: c_int = 1;
+const GST_STATE_READY: c_int = 2;
+const GST_STATE_PAUSED: c_int = 3;
+const GST_STATE_PLAYING: c_int = 4;
+
+const GST_FORMAT_TIME: c_int = 3;
+const GST_SEEK_FLAG_FLUSH: c_int = 1;
+const GST_SEEK_FLAG_KEY_UNIT: c_int = 4;
+
+const GST_MESSAGE_EOS: u64 = 1;
+const GST_MESSAGE_ERROR: u64 = 2;
+const GST_MESSAGE_DURATION_CHANGED: u64 = 262_144;
+const GST_MESSAGE_ASYNC_DONE: u64 = 2_097_152;
+
+const GST_PLAY_FLAG_AUDIO: c_uint = 0x0002;
+const GST_PLAY_FLAG_SOFT_VOLUME: c_uint = 0x0010;
+
+// Band configuration matching Web Audio EQ in ui/index.html:
+// 60Hz (lowshelf @ 80Hz), 250Hz (peak), 1kHz (peak), 4kHz (peak), 12kHz (highshelf @ 10kHz)
+const EQ_BAND_CONFIGS: [(c_int, f64, f64); 5] = [
+    (1, 80.0, 80.0),       // LOW_SHELF
+    (0, 250.0, 250.0),     // PEAK
+    (0, 1000.0, 1000.0),   // PEAK
+    (0, 4000.0, 4000.0),   // PEAK
+    (2, 10000.0, 10000.0), // HIGH_SHELF
+];
+
+extern "C" {
+    fn dlopen(filename: *const c_char, flags: c_int) -> *mut c_void;
+    fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+}
+
+struct GstApi {
+    gst_init: unsafe extern "C" fn(*mut c_int, *mut *mut *mut c_char),
+    gst_element_factory_make: unsafe extern "C" fn(*const c_char, *const c_char) -> *mut c_void,
+    gst_parse_bin_from_description:
+        unsafe extern "C" fn(*const c_char, c_int, *mut *mut c_void) -> *mut c_void,
+    gst_bin_get_by_name: unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_void,
+    gst_child_proxy_get_child_by_index: unsafe extern "C" fn(*mut c_void, c_uint) -> *mut c_void,
+    gst_element_set_state: unsafe extern "C" fn(*mut c_void, c_int) -> c_int,
+    gst_element_query_position: unsafe extern "C" fn(*mut c_void, c_int, *mut i64) -> c_int,
+    gst_element_query_duration: unsafe extern "C" fn(*mut c_void, c_int, *mut i64) -> c_int,
+    gst_element_seek_simple: unsafe extern "C" fn(*mut c_void, c_int, c_int, i64) -> c_int,
+    gst_element_get_bus: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
+    gst_bus_pop_filtered: unsafe extern "C" fn(*mut c_void, u64) -> *mut c_void,
+    gst_mini_object_unref: unsafe extern "C" fn(*mut c_void),
+    gst_object_unref: unsafe extern "C" fn(*mut c_void),
+    g_object_set: unsafe extern "C" fn(*mut c_void, *const c_char, ...),
+    g_error_free: unsafe extern "C" fn(*mut c_void),
+}
+
+unsafe impl Send for GstApi {}
+unsafe impl Sync for GstApi {}
+
+unsafe fn load_sym<T>(handle: *mut c_void, name: &[u8]) -> Result<T, String> {
+    let ptr = dlsym(handle, name.as_ptr() as *const c_char);
+    if ptr.is_null() {
+        let sym = CStr::from_bytes_with_nul_unchecked(name).to_string_lossy();
+        return Err(format!("Missing symbol: {sym}"));
+    }
+    Ok(std::mem::transmute_copy(&ptr))
+}
+
+fn gst_api() -> Result<&'static GstApi, String> {
+    static API: OnceLock<Result<GstApi, String>> = OnceLock::new();
+    API.get_or_init(|| unsafe {
+        let gst_lib = dlopen(b"libgstreamer-1.0.so.0\0".as_ptr() as *const c_char, RTLD_LAZY | RTLD_GLOBAL);
+        if gst_lib.is_null() {
+            return Err("libgstreamer-1.0.so.0 unavailable".to_string());
+        }
+        let gobj_lib = dlopen(b"libgobject-2.0.so.0\0".as_ptr() as *const c_char, RTLD_LAZY | RTLD_GLOBAL);
+        if gobj_lib.is_null() {
+            return Err("libgobject-2.0.so.0 unavailable".to_string());
+        }
+        let glib_lib = dlopen(b"libglib-2.0.so.0\0".as_ptr() as *const c_char, RTLD_LAZY | RTLD_GLOBAL);
+        if glib_lib.is_null() {
+            return Err("libglib-2.0.so.0 unavailable".to_string());
+        }
+
+        let api = GstApi {
+            gst_init: load_sym(gst_lib, b"gst_init\0")?,
+            gst_element_factory_make: load_sym(gst_lib, b"gst_element_factory_make\0")?,
+            gst_parse_bin_from_description: load_sym(gst_lib, b"gst_parse_bin_from_description\0")?,
+            gst_bin_get_by_name: load_sym(gst_lib, b"gst_bin_get_by_name\0")?,
+            gst_child_proxy_get_child_by_index: load_sym(gst_lib, b"gst_child_proxy_get_child_by_index\0")?,
+            gst_element_set_state: load_sym(gst_lib, b"gst_element_set_state\0")?,
+            gst_element_query_position: load_sym(gst_lib, b"gst_element_query_position\0")?,
+            gst_element_query_duration: load_sym(gst_lib, b"gst_element_query_duration\0")?,
+            gst_element_seek_simple: load_sym(gst_lib, b"gst_element_seek_simple\0")?,
+            gst_element_get_bus: load_sym(gst_lib, b"gst_element_get_bus\0")?,
+            gst_bus_pop_filtered: load_sym(gst_lib, b"gst_bus_pop_filtered\0")?,
+            gst_mini_object_unref: load_sym(gst_lib, b"gst_mini_object_unref\0")?,
+            gst_object_unref: load_sym(gst_lib, b"gst_object_unref\0")?,
+            g_object_set: load_sym(gobj_lib, b"g_object_set\0")?,
+            g_error_free: load_sym(glib_lib, b"g_error_free\0")?,
+        };
+        (api.gst_init)(ptr::null_mut(), ptr::null_mut());
+        Ok(api)
+    })
+    .as_ref()
+    .map_err(Clone::clone)
+}
+
+struct GstSlot {
+    playbin: *mut c_void,
+    eq: *mut c_void,
+    comp: *mut c_void,
+    bus: *mut c_void,
+    src: String,
+    paused: bool,
+    ended: bool,
+    error: Option<String>,
+    volume: f64,
+    muted: bool,
+    position_s: f64,
+    duration_s: f64,
+}
+
+unsafe impl Send for GstSlot {}
+
+impl Drop for GstSlot {
+    fn drop(&mut self) {
+        if let Ok(api) = gst_api() {
+            unsafe {
+                (api.gst_element_set_state)(self.playbin, GST_STATE_NULL);
+                if !self.bus.is_null() {
+                    (api.gst_object_unref)(self.bus);
+                }
+                if !self.eq.is_null() {
+                    (api.gst_object_unref)(self.eq);
+                }
+                if !self.comp.is_null() {
+                    (api.gst_object_unref)(self.comp);
+                }
+                if !self.playbin.is_null() {
+                    (api.gst_object_unref)(self.playbin);
+                }
+            }
+        }
+    }
+}
+
+impl GstSlot {
+    fn create(gains: &[f64; 5], norm_enabled: bool) -> Result<Self, String> {
+        let api = gst_api()?;
+        unsafe {
+            let playbin = (api.gst_element_factory_make)(
+                b"playbin\0".as_ptr() as *const c_char,
+                ptr::null(),
+            );
+            if playbin.is_null() {
+                return Err("GStreamer playbin element unavailable".to_string());
+            }
+
+            let mut gerr: *mut c_void = ptr::null_mut();
+            let desc = b"audioconvert ! equalizer-nbands name=onyx_eq num-bands=5 ! audiodynamic name=onyx_comp characteristics=1 mode=0 ratio=1.0 threshold=0.1 ! audioconvert\0";
+            let filter_bin = (api.gst_parse_bin_from_description)(
+                desc.as_ptr() as *const c_char,
+                1,
+                &mut gerr,
+            );
+            if filter_bin.is_null() {
+                if !gerr.is_null() {
+                    (api.g_error_free)(gerr);
+                }
+                (api.gst_object_unref)(playbin);
+                return Err("GStreamer equalizer-nbands / audiodynamic unavailable".to_string());
+            }
+
+            let eq = (api.gst_bin_get_by_name)(filter_bin, b"onyx_eq\0".as_ptr() as *const c_char);
+            let comp = (api.gst_bin_get_by_name)(filter_bin, b"onyx_comp\0".as_ptr() as *const c_char);
+            if eq.is_null() || comp.is_null() {
+                if !eq.is_null() {
+                    (api.gst_object_unref)(eq);
+                }
+                if !comp.is_null() {
+                    (api.gst_object_unref)(comp);
+                }
+                (api.gst_object_unref)(filter_bin);
+                (api.gst_object_unref)(playbin);
+                return Err("Failed to locate GStreamer EQ/compressor nodes".to_string());
+            }
+
+            (api.g_object_set)(
+                playbin,
+                b"audio-filter\0".as_ptr() as *const c_char,
+                filter_bin,
+                b"flags\0".as_ptr() as *const c_char,
+                (GST_PLAY_FLAG_AUDIO | GST_PLAY_FLAG_SOFT_VOLUME) as c_int,
+                ptr::null::<c_char>(),
+            );
+
+            let bus = (api.gst_element_get_bus)(playbin);
+            let slot = Self {
+                playbin,
+                eq,
+                comp,
+                bus,
+                src: String::new(),
+                paused: true,
+                ended: false,
+                error: None,
+                volume: 0.8,
+                muted: false,
+                position_s: 0.0,
+                duration_s: 0.0,
+            };
+            slot.configure_bands(gains);
+            slot.apply_norm(norm_enabled);
+            Ok(slot)
+        }
+    }
+
+    fn configure_bands(&self, gains: &[f64; 5]) {
+        let Ok(api) = gst_api() else { return };
+        unsafe {
+            for (i, &(band_type, freq, bw)) in EQ_BAND_CONFIGS.iter().enumerate() {
+                let band = (api.gst_child_proxy_get_child_by_index)(self.eq, i as c_uint);
+                if band.is_null() {
+                    continue;
+                }
+                let g = gains[i].clamp(-12.0, 12.0) as c_double;
+                (api.g_object_set)(
+                    band,
+                    b"type\0".as_ptr() as *const c_char,
+                    band_type,
+                    b"freq\0".as_ptr() as *const c_char,
+                    freq as c_double,
+                    b"bandwidth\0".as_ptr() as *const c_char,
+                    bw as c_double,
+                    b"gain\0".as_ptr() as *const c_char,
+                    g,
+                    ptr::null::<c_char>(),
+                );
+                (api.gst_object_unref)(band);
+            }
+        }
+    }
+
+    fn apply_eq_gains(&self, gains: &[f64; 5]) {
+        let Ok(api) = gst_api() else { return };
+        unsafe {
+            for (i, &gain) in gains.iter().enumerate() {
+                let band = (api.gst_child_proxy_get_child_by_index)(self.eq, i as c_uint);
+                if band.is_null() {
+                    continue;
+                }
+                let g = gain.clamp(-12.0, 12.0) as c_double;
+                (api.g_object_set)(
+                    band,
+                    b"gain\0".as_ptr() as *const c_char,
+                    g,
+                    ptr::null::<c_char>(),
+                );
+                (api.gst_object_unref)(band);
+            }
+        }
+    }
+
+    fn apply_norm(&self, enabled: bool) {
+        let Ok(api) = gst_api() else { return };
+        unsafe {
+            let (ratio, threshold): (f32, f32) = if enabled { (0.25, 0.1) } else { (1.0, 1.0) };
+            (api.g_object_set)(
+                self.comp,
+                b"ratio\0".as_ptr() as *const c_char,
+                ratio as c_double,
+                b"threshold\0".as_ptr() as *const c_char,
+                threshold as c_double,
+                ptr::null::<c_char>(),
+            );
+        }
+    }
+
+    fn apply_volume(&mut self, volume: f64, muted: bool) {
+        self.volume = volume.clamp(0.0, 1.0);
+        self.muted = muted;
+        let Ok(api) = gst_api() else { return };
+        unsafe {
+            (api.g_object_set)(
+                self.playbin,
+                b"volume\0".as_ptr() as *const c_char,
+                self.volume as c_double,
+                b"mute\0".as_ptr() as *const c_char,
+                if self.muted { 1 as c_int } else { 0 as c_int },
+                ptr::null::<c_char>(),
+            );
+        }
+    }
+
+    fn set_src(&mut self, uri: &str) -> Result<(), String> {
+        let api = gst_api()?;
+        let c_uri = CString::new(uri).map_err(|_| "Invalid URI".to_string())?;
+        unsafe {
+            (api.gst_element_set_state)(self.playbin, GST_STATE_NULL);
+            (api.g_object_set)(
+                self.playbin,
+                b"uri\0".as_ptr() as *const c_char,
+                c_uri.as_ptr(),
+                ptr::null::<c_char>(),
+            );
+            (api.gst_element_set_state)(self.playbin, GST_STATE_READY);
+        }
+        self.src = uri.to_string();
+        self.paused = true;
+        self.ended = false;
+        self.error = None;
+        self.position_s = 0.0;
+        self.duration_s = 0.0;
+        Ok(())
+    }
+
+    fn play(&mut self) {
+        if self.src.is_empty() {
+            return;
+        }
+        if let Ok(api) = gst_api() {
+            unsafe {
+                if self.ended {
+                    (api.gst_element_seek_simple)(
+                        self.playbin,
+                        GST_FORMAT_TIME,
+                        GST_SEEK_FLAG_FLUSH | GST_SEEK_FLAG_KEY_UNIT,
+                        0,
+                    );
+                    self.position_s = 0.0;
+                }
+                (api.gst_element_set_state)(self.playbin, GST_STATE_PLAYING);
+            }
+            self.paused = false;
+            self.ended = false;
+            self.error = None;
+        }
+    }
+
+    fn pause(&mut self) {
+        if let Ok(api) = gst_api() {
+            unsafe {
+                (api.gst_element_set_state)(self.playbin, GST_STATE_PAUSED);
+            }
+            self.paused = true;
+        }
+    }
+
+    fn stop(&mut self) {
+        if let Ok(api) = gst_api() {
+            unsafe {
+                (api.gst_element_set_state)(self.playbin, GST_STATE_NULL);
+            }
+        }
+        self.src.clear();
+        self.paused = true;
+        self.ended = false;
+        self.error = None;
+        self.position_s = 0.0;
+        self.duration_s = 0.0;
+    }
+
+    fn seek(&mut self, time_s: f64) {
+        let clamped = time_s.max(0.0);
+        if let Ok(api) = gst_api() {
+            unsafe {
+                let ns = (clamped * 1_000_000_000.0) as i64;
+                (api.gst_element_seek_simple)(
+                    self.playbin,
+                    GST_FORMAT_TIME,
+                    GST_SEEK_FLAG_FLUSH | GST_SEEK_FLAG_KEY_UNIT,
+                    ns,
+                );
+            }
+        }
+        self.position_s = clamped;
+        self.ended = false;
+    }
+
+    fn poll_state(&mut self) -> LinuxAudioState {
+        if let Ok(api) = gst_api() {
+            unsafe {
+                if !self.bus.is_null() {
+                    loop {
+                        let msg = (api.gst_bus_pop_filtered)(self.bus, GST_MESSAGE_EOS);
+                        if msg.is_null() {
+                            break;
+                        }
+                        (api.gst_mini_object_unref)(msg);
+                        self.ended = true;
+                        self.paused = true;
+                        (api.gst_element_set_state)(self.playbin, GST_STATE_PAUSED);
+                    }
+                    loop {
+                        let msg = (api.gst_bus_pop_filtered)(self.bus, GST_MESSAGE_ERROR);
+                        if msg.is_null() {
+                            break;
+                        }
+                        (api.gst_mini_object_unref)(msg);
+                        self.error = Some("GStreamer playback error".to_string());
+                        self.paused = true;
+                        (api.gst_element_set_state)(self.playbin, GST_STATE_NULL);
+                    }
+                    loop {
+                        let msg = (api.gst_bus_pop_filtered)(
+                            self.bus,
+                            GST_MESSAGE_ASYNC_DONE | GST_MESSAGE_DURATION_CHANGED,
+                        );
+                        if msg.is_null() {
+                            break;
+                        }
+                        (api.gst_mini_object_unref)(msg);
+                    }
+                }
+
+                if !self.src.is_empty() && self.error.is_none() {
+                    let mut pos_ns: i64 = -1;
+                    if (api.gst_element_query_position)(self.playbin, GST_FORMAT_TIME, &mut pos_ns) != 0
+                        && pos_ns >= 0
+                    {
+                        self.position_s = (pos_ns as f64) / 1_000_000_000.0;
+                    }
+                    let mut dur_ns: i64 = -1;
+                    if (api.gst_element_query_duration)(self.playbin, GST_FORMAT_TIME, &mut dur_ns) != 0
+                        && dur_ns > 0
+                    {
+                        self.duration_s = (dur_ns as f64) / 1_000_000_000.0;
+                    }
+                }
+            }
+        }
+        LinuxAudioState {
+            position: self.position_s,
+            duration: self.duration_s,
+            paused: self.paused,
+            ended: self.ended,
+            error: self.error.clone(),
+        }
+    }
+}
+
+    struct LinuxAudioEngine {
+        slots: [Option<GstSlot>; 2],
+        eq_gains: [f64; 5],
+        norm_enabled: bool,
+    }
+
+    impl Default for LinuxAudioEngine {
+        fn default() -> Self {
+            Self {
+                slots: [None, None],
+                eq_gains: [0.0; 5],
+                norm_enabled: false,
+            }
+        }
+    }
+
+    static ENGINE: OnceLock<Mutex<LinuxAudioEngine>> = OnceLock::new();
+
+    fn engine() -> &'static Mutex<LinuxAudioEngine> {
+        ENGINE.get_or_init(|| Mutex::new(LinuxAudioEngine::default()))
+    }
+
+    fn ensure_slot(guard: &mut LinuxAudioEngine, slot_idx: usize) -> Result<&mut GstSlot, String> {
+        if slot_idx >= 2 {
+            return Err("Invalid audio slot".to_string());
+        }
+        if guard.slots[slot_idx].is_none() {
+            let slot = GstSlot::create(&guard.eq_gains, guard.norm_enabled)?;
+            guard.slots[slot_idx] = Some(slot);
+        }
+        Ok(guard.slots[slot_idx].as_mut().unwrap())
+    }
+
+    pub fn init() -> Result<bool, String> {
+        let mut guard = engine().lock().map_err(|e| e.to_string())?;
+        ensure_slot(&mut guard, 0)?;
+        Ok(true)
+    }
+
+    pub fn set_src(slot: usize, uri: String) -> Result<(), String> {
+        let mut guard = engine().lock().map_err(|e| e.to_string())?;
+        let s = ensure_slot(&mut guard, slot)?;
+        s.set_src(&uri)
+    }
+
+    pub fn play(slot: usize) -> Result<(), String> {
+        let mut guard = engine().lock().map_err(|e| e.to_string())?;
+        let s = ensure_slot(&mut guard, slot)?;
+        s.play();
+        Ok(())
+    }
+
+    pub fn pause(slot: usize) -> Result<(), String> {
+        let mut guard = engine().lock().map_err(|e| e.to_string())?;
+        if let Some(s) = guard.slots.get_mut(slot).and_then(|x| x.as_mut()) {
+            s.pause();
+        }
+        Ok(())
+    }
+
+    pub fn stop(slot: usize) -> Result<(), String> {
+        let mut guard = engine().lock().map_err(|e| e.to_string())?;
+        if let Some(s) = guard.slots.get_mut(slot).and_then(|x| x.as_mut()) {
+            s.stop();
+        }
+        Ok(())
+    }
+
+    pub fn seek(slot: usize, time_s: f64) -> Result<(), String> {
+        let mut guard = engine().lock().map_err(|e| e.to_string())?;
+        if let Some(s) = guard.slots.get_mut(slot).and_then(|x| x.as_mut()) {
+            s.seek(time_s);
+        }
+        Ok(())
+    }
+
+    pub fn set_volume(slot: usize, volume: f64, muted: bool) -> Result<(), String> {
+        let mut guard = engine().lock().map_err(|e| e.to_string())?;
+        let s = ensure_slot(&mut guard, slot)?;
+        s.apply_volume(volume, muted);
+        Ok(())
+    }
+
+    pub fn set_eq(gains: [f64; 5]) -> Result<(), String> {
+        let mut guard = engine().lock().map_err(|e| e.to_string())?;
+        guard.eq_gains = gains;
+        for s in guard.slots.iter().flatten() {
+            s.apply_eq_gains(&gains);
+        }
+        Ok(())
+    }
+
+    pub fn set_norm(enabled: bool) -> Result<(), String> {
+        let mut guard = engine().lock().map_err(|e| e.to_string())?;
+        guard.norm_enabled = enabled;
+        for s in guard.slots.iter().flatten() {
+            s.apply_norm(enabled);
+        }
+        Ok(())
+    }
+
+    pub fn get_state(slot: usize) -> Result<LinuxAudioState, String> {
+        let mut guard = engine().lock().map_err(|e| e.to_string())?;
+        if let Some(s) = guard.slots.get_mut(slot).and_then(|x| x.as_mut()) {
+            Ok(s.poll_state())
+        } else {
+            Ok(LinuxAudioState {
+                position: 0.0,
+                duration: 0.0,
+                paused: true,
+                ended: false,
+                error: None,
+            })
+        }
+    }
+}
+
+#[tauri::command]
+pub fn linux_audio_init() -> Result<bool, String> {
+    #[cfg(target_os = "linux")]
+    {
+        imp::init()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Ok(false)
+    }
+}
+
+#[tauri::command]
+pub fn linux_audio_set_src(slot: usize, uri: String) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        imp::set_src(slot, uri)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (slot, uri);
+        Err("Linux audio backend is only available on Linux".to_string())
+    }
+}
+
+#[tauri::command]
+pub fn linux_audio_play(slot: usize) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        imp::play(slot)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = slot;
+        Ok(())
+    }
+}
+
+#[tauri::command]
+pub fn linux_audio_pause(slot: usize) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        imp::pause(slot)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = slot;
+        Ok(())
+    }
+}
+
+#[tauri::command]
+pub fn linux_audio_stop(slot: usize) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        imp::stop(slot)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = slot;
+        Ok(())
+    }
+}
+
+#[tauri::command]
+pub fn linux_audio_seek(slot: usize, time_s: f64) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        imp::seek(slot, time_s)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (slot, time_s);
+        Ok(())
+    }
+}
+
+#[tauri::command]
+pub fn linux_audio_set_volume(slot: usize, volume: f64, muted: bool) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        imp::set_volume(slot, volume, muted)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (slot, volume, muted);
+        Ok(())
+    }
+}
+
+#[tauri::command]
+pub fn linux_audio_set_eq(gains: [f64; 5]) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        imp::set_eq(gains)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = gains;
+        Ok(())
+    }
+}
+
+#[tauri::command]
+pub fn linux_audio_set_norm(enabled: bool) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        imp::set_norm(enabled)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = enabled;
+        Ok(())
+    }
+}
+
+#[tauri::command]
+pub fn linux_audio_get_state(slot: usize) -> Result<LinuxAudioState, String> {
+    #[cfg(target_os = "linux")]
+    {
+        imp::get_state(slot)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = slot;
+        Ok(LinuxAudioState {
+            position: 0.0,
+            duration: 0.0,
+            paused: true,
+            ended: false,
+            error: None,
+        })
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_linux_gstreamer_eq_and_norm_init() {
+        assert!(linux_audio_init().expect("GStreamer playbin + equalizer-nbands should init"));
+        linux_audio_set_eq([6.0, -3.0, 0.0, 3.0, 6.0]).expect("set_eq should succeed");
+        linux_audio_set_norm(true).expect("set_norm(true) should succeed");
+        linux_audio_set_norm(false).expect("set_norm(false) should succeed");
+        linux_audio_set_volume(0, 0.5, false).expect("set_volume should succeed");
+        let st = linux_audio_get_state(0).expect("get_state should succeed");
+        assert!(st.paused);
+        assert_eq!(st.error, None);
+        linux_audio_stop(0).expect("stop should succeed");
+    }
+}

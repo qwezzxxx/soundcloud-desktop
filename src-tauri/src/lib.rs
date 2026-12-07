@@ -1,4 +1,5 @@
 mod auth_server;
+mod linux_audio;
 mod discord;
 #[cfg(target_os = "linux")]
 mod mpris;
@@ -1011,6 +1012,16 @@ pub fn run() {
             set_oauth_token,
             close_login_window,
             open_url,
+            linux_audio::linux_audio_init,
+            linux_audio::linux_audio_set_src,
+            linux_audio::linux_audio_play,
+            linux_audio::linux_audio_pause,
+            linux_audio::linux_audio_stop,
+            linux_audio::linux_audio_seek,
+            linux_audio::linux_audio_set_volume,
+            linux_audio::linux_audio_set_eq,
+            linux_audio::linux_audio_set_norm,
+            linux_audio::linux_audio_get_state,
             update_discord_activity,
             clear_discord_activity,
             win_start_drag,
