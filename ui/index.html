@@ -10603,6 +10603,15 @@
         },
         get playbackRate() { return playbackRate; },
         set playbackRate(val) { playbackRate = Number(val) || 1; },
+        get readyState() { return (Number.isFinite(duration) && duration > 0) || !paused ? 4 : (src ? 1 : 0); },
+        get buffered() {
+          const endVal = Number.isFinite(duration) && duration > 0 ? duration : 0;
+          return {
+            length: endVal > 0 ? 1 : 0,
+            start: () => 0,
+            end: () => endVal,
+          };
+        },
         get crossOrigin() { return null; },
         set crossOrigin(_) {},
       };
@@ -16246,7 +16255,10 @@
             audio.crossOrigin = null;
           } catch (_) {}
         }
-        if (hls) {
+        if (hasLinuxNativeAudio) {
+          audio.src = url;
+          audio.load();
+        } else if (hls) {
           if (!window.Hls || !Hls.isSupported()) {
             failPreparedTrack(prepared);
             return;
@@ -16496,6 +16508,17 @@
             audioEngine.dispatchEvent(new Event(event));
           }
           handlePlaybackStart();
+        } else if (hasLinuxNativeAudio) {
+          audioEngine._linuxSpectrumChunks = null;
+          linuxSpectrumChunks = [];
+          audioEngine.src = streamUrl;
+          audioEngine.play().then(handlePlaybackStart).catch(err => {
+            logD('Native Linux audio play error: ' + (err && err.message ? err.message : err));
+            if (requestId !== currentPlayRequestId || err?.name === 'AbortError') return;
+            setPlayerLoading(false);
+            notify("⚠️ Ошибка воспроизведения");
+            handleTrackPlaybackFailure(track, 'nativePlayError');
+          });
         } else if (isHls && window.Hls && Hls.isSupported()) {
           if (isPlatformLinux) {
             try {
@@ -27241,6 +27264,12 @@
       if (e.key === 'MediaPlayPause') {
         e.preventDefault();
         if (!e.repeat) triggerMediaAction('play_pause');
+      } else if (e.key === 'MediaPlay') {
+        e.preventDefault();
+        if (!e.repeat) triggerMediaAction('play');
+      } else if (e.key === 'MediaPause' || e.key === 'MediaStop') {
+        e.preventDefault();
+        if (!e.repeat) triggerMediaAction('pause');
       } else if (e.key === 'MediaTrackNext') {
         e.preventDefault();
         if (!e.repeat) triggerMediaAction('next');
