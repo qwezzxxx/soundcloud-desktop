@@ -480,7 +480,7 @@ impl GstSlot {
                                         let end = ((hi / bin_hz).ceil() as usize)
                                             .max(first + 1)
                                             .min(count);
-                                        let mut peak = -68.0f32;
+                                        let mut peak = -64.0f32;
                                         for b in first..end {
                                             let gv = (api.gst_value_list_get_value)(
                                                 mag_val,
@@ -493,8 +493,7 @@ impl GstSlot {
                                                 }
                                             }
                                         }
-                                        let lin = ((peak + 68.0) / 60.0).clamp(0.0, 1.0);
-                                        *slot_bin = lin.powf(1.35);
+                                        *slot_bin = ((peak + 64.0) / 48.0).clamp(0.0, 1.0);
                                     }
                                     if has_ts {
                                         let frame_t = (stream_ns as f64) / 1_000_000_000.0 + 0.0125;

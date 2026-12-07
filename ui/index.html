@@ -26845,20 +26845,21 @@
             const follow = 1 - Math.exp(-dt / 0.45);
             if (isPlatformLinux && latestLinuxSpectrum && latestLinuxSpectrum.length) {
               const numBins = latestLinuxSpectrum.length;
-              const volScale = audioEngine.muted ? 0 : Math.sqrt(Math.max(0, Math.min(1, audioEngine.volume)));
-              const followAvg = 1 - Math.exp(-dt / 0.32);
+              const activeScale = audioEngine.muted ? 0 : 1;
+              const followAvg = 1 - Math.exp(-dt / 0.34);
               bands.forEach((band, i) => {
                 const bStart = Math.min(numBins - 1, Math.floor(i * numBins / bands.length));
                 const bEnd = Math.min(numBins, Math.max(bStart + 1, Math.floor((i + 1) * numBins / bands.length)));
-                let sum = 0;
+                let peak = 0;
                 for (let b = bStart; b < bEnd; b++) {
-                  sum += latestLinuxSpectrum[b] || 0;
+                  const v = latestLinuxSpectrum[b] || 0;
+                  if (v > peak) peak = v;
                 }
-                const level = (sum / (bEnd - bStart)) * volScale;
+                const level = peak * activeScale;
                 const onset = Math.max(0, level - band.average);
                 band.average += (level - band.average) * followAvg;
-                const target = Math.min(1, level * 0.84 + onset * 0.35);
-                const response = target > band.level ? 0.055 : 0.19;
+                const target = Math.min(1, level * 0.88 + onset * 0.55);
+                const response = target > band.level ? 0.045 : 0.16;
                 band.level += (target - band.level) * (1 - Math.exp(-dt / response));
                 setBarY1(band, band.baseline - band.travel * band.level);
               });
