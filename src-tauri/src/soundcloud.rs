@@ -1933,30 +1933,19 @@ impl SoundCloudClient {
         let _job = self.whisper_job.lock().await;
         let cache_dir = self.lyrics_cache_dir();
         let align_tag = if has_prompt_lyrics { ".aligned" } else { "" };
-        let suffix_v4 = if precise {
-            format!("large-v3-turbo-q5{}.v4", align_tag)
+        let suffix_v5 = if precise {
+            format!("large-v3-turbo-q5{}.v5", align_tag)
         } else {
-            format!("base-q5{}.v4", align_tag)
+            format!("base-q5{}.v5", align_tag)
         };
-        let cache_file_v4 = cache_dir.join(format!("{}.{}.lrc", clean_id, suffix_v4));
+        let cache_file_v5 = cache_dir.join(format!("{}.{}.lrc", clean_id, suffix_v5));
 
-        if let Ok(content) = fs::read_to_string(&cache_file_v4) {
+        if let Ok(content) = fs::read_to_string(&cache_file_v5) {
             let content = Self::clean_whisper_lrc(&content);
             let plain = Self::whisper_lyrics_result(content, precise);
             let plain_text = plain.get("plainLyrics").and_then(Value::as_str).unwrap_or_default();
             if !Self::whisper_output_is_low_quality(plain_text, Path::new(""), precise) {
                 return Ok(plain);
-            }
-        }
-        if !has_prompt_lyrics {
-            let suffix_v3 = if precise { "large-v3-turbo-q5.v3" } else { "v3" };
-            let cache_file_v3 = cache_dir.join(format!("{}.{}.lrc", clean_id, suffix_v3));
-            if let Ok(content) = fs::read_to_string(&cache_file_v3) {
-                let content = Self::clean_whisper_lrc(&content);
-                // Reuse legacy v3 cache only if it actually contains word timestamps
-                if content.contains('<') && !Self::whisper_output_is_low_quality(&content, Path::new(""), precise) {
-                    return Ok(Self::whisper_lyrics_result(content, precise));
-                }
             }
         }
 
@@ -2157,7 +2146,7 @@ impl SoundCloudClient {
 
         if let Ok(mut staged) = tempfile::NamedTempFile::new_in(&cache_dir) {
             if std::io::Write::write_all(&mut staged, final_lrc.as_bytes()).is_ok() {
-                let _ = staged.persist(&cache_file_v4);
+                let _ = staged.persist(&cache_file_v5);
             }
         }
         Ok(Self::whisper_lyrics_result(final_lrc, precise))
@@ -2168,6 +2157,12 @@ impl SoundCloudClient {
     }
 
     fn extract_whisper_words(json_path: &Path) -> Vec<(String, u64, u64, f64)> {
+        let Ok(bytes) = fs::read(json_path) else { return Vec::new(); };
+        let Ok(data) = serde_json::from_slice::<Value>(&bytes) else { return Vec::new(); };
+        Self::extract_whisper_words_from_value(&data)
+    }
+
+    fn extract_whisper_words_from_value(data: &Value) -> Vec<(String, u64, u64, f64)> {
         #[derive(Clone)]
         struct RawWord {
             text: String,
@@ -2178,8 +2173,6 @@ impl SoundCloudClient {
             prob: f64,
         }
 
-        let Ok(bytes) = fs::read(json_path) else { return Vec::new(); };
-        let Ok(data) = serde_json::from_slice::<Value>(&bytes) else { return Vec::new(); };
         let Some(segments) = data.get("transcription").and_then(Value::as_array) else {
             return Vec::new();
         };
@@ -2203,6 +2196,20 @@ impl SoundCloudClient {
             let mut seg_words: Vec<RawWord> = Vec::new();
 
             if let Some(tokens) = tokens {
+                // In whisper.cpp --vad mode, segment.offsets are mapped back to original audio time
+                // while token.offsets and token.t_dtw stay in the concatenated VAD timeline.
+                let tok_min_cs = tokens.iter()
+                    .filter_map(|t| t.get("offsets").and_then(|o| o.get("from")).and_then(Value::as_u64).map(|ms| ms / 10))
+                    .min()
+                    .or_else(|| tokens.iter().filter_map(|t| t.get("t_dtw").and_then(Value::as_i64).filter(|&v| v >= 0).map(|v| v as u64)).min());
+                let vad_shift: i64 = match tok_min_cs {
+                    Some(tmin) if tmin + 35 < seg_from_cs || tmin > seg_to_cs + 35 => {
+                        seg_from_cs as i64 - tmin as i64
+                    }
+                    _ => 0,
+                };
+                let shift_cs = |cs: u64| -> u64 { (cs as i64 + vad_shift).max(0) as u64 };
+
                 for token in tokens {
                     let Some(tok_text) = token.get("text").and_then(Value::as_str) else { continue; };
                     if tok_text.starts_with("[_") && tok_text.ends_with(']') {
@@ -2213,16 +2220,16 @@ impl SoundCloudClient {
 
                     let tok_dtw = token.get("t_dtw").and_then(Value::as_i64)
                         .filter(|&t| t >= 0)
-                        .map(|t| t as u64)
+                        .map(|t| (t + vad_shift).max(0) as u64)
                         .filter(|&t| t >= seg_from_cs.saturating_sub(35) && t <= seg_to_cs + 35);
                     let tok_from = token.get("offsets")
                         .and_then(|o| o.get("from"))
                         .and_then(Value::as_u64)
-                        .map(|ms| ms / 10);
+                        .map(|ms| shift_cs(ms / 10));
                     let tok_to = token.get("offsets")
                         .and_then(|o| o.get("to"))
                         .and_then(Value::as_u64)
-                        .map(|ms| ms / 10);
+                        .map(|ms| shift_cs(ms / 10));
 
                     let start_cand = tok_dtw.or(tok_from).map(|t| t.clamp(seg_from_cs, seg_to_cs));
                     let end_cand = tok_to.map(|t| t.clamp(seg_from_cs, seg_to_cs));
@@ -2302,10 +2309,41 @@ impl SoundCloudClient {
                     }
                 }
             }
+            // Spread flat runs (multiple words collapsed onto one timestamp) proportionally across available span
+            let mut run_start = 0usize;
+            while run_start < count {
+                let t0 = seg_words[run_start].start_cs.unwrap_or(seg_from_cs);
+                let mut run_end = run_start + 1;
+                while run_end < count && seg_words[run_end].start_cs.unwrap_or(t0) == t0 {
+                    run_end += 1;
+                }
+                let run_len = run_end - run_start;
+                if run_len >= 2 {
+                    let next_t = if run_end < count {
+                        seg_words[run_end].start_cs.unwrap_or(seg_to_cs)
+                    } else {
+                        seg_to_cs
+                    };
+                    let run_span = next_t.saturating_sub(t0);
+                    if run_span >= (run_len as u64) * 8 {
+                        let total_chars: usize = seg_words[run_start..run_end]
+                            .iter()
+                            .map(|w| w.text.chars().count().max(1))
+                            .sum();
+                        let mut acc_chars = 0usize;
+                        for w in &mut seg_words[run_start..run_end] {
+                            let s = t0 + (run_span * acc_chars as u64) / (total_chars.max(1) as u64);
+                            w.start_cs = Some(s);
+                            acc_chars += w.text.chars().count().max(1);
+                        }
+                    }
+                }
+                run_start = run_end;
+            }
             for idx in 0..count {
                 let s = seg_words[idx].start_cs.unwrap_or(seg_from_cs);
                 let next_s = seg_words.get(idx + 1).and_then(|nw| nw.start_cs).unwrap_or(seg_to_cs);
-                let e = seg_words[idx].end_cs.unwrap_or(next_s).max(s).min(seg_to_cs.max(s));
+                let e = seg_words[idx].end_cs.filter(|&ec| ec > s).unwrap_or(next_s).max(s).min(seg_to_cs.max(s));
                 seg_words[idx].end_cs = Some(e);
             }
 
@@ -2752,7 +2790,7 @@ impl SoundCloudClient {
             "plainLyrics": plain,
             "isAi": true,
             "whisperPrecise": precise,
-            "whisperRevision": 4
+            "whisperRevision": 5
         })
     }
 
@@ -6540,6 +6578,45 @@ mod whisper_tests {
         assert!(aligned.contains("Всё"));
         assert!(aligned.contains("<00:04.64>Твоя"));
         assert!(aligned.contains("<00:09.00>Всё"));
+    }
+
+    #[test]
+    fn extract_whisper_words_remaps_vad_token_timings_and_spreads_flat_runs() {
+        let json = serde_json::json!({
+            "transcription": [
+                {
+                    "offsets": { "from": 7450, "to": 8530 },
+                    "text": " Front, left.",
+                    "tokens": [
+                        { "text": " Front", "offsets": { "from": 1840, "to": 1840 }, "p": 0.99, "t_dtw": 212 },
+                        { "text": ",", "offsets": { "from": 1930, "to": 2060 }, "p": 0.99, "t_dtw": 246 },
+                        { "text": " left", "offsets": { "from": 2060, "to": 2250 }, "p": 0.99, "t_dtw": 288 },
+                        { "text": ".", "offsets": { "from": 2660, "to": 2920 }, "p": 0.99, "t_dtw": 318 },
+                        { "text": "[_TT_146]", "offsets": { "from": 2920, "to": 2920 }, "p": 0.5, "t_dtw": -1 }
+                    ]
+                },
+                {
+                    "offsets": { "from": 12000, "to": 14400 },
+                    "text": " one two three four",
+                    "tokens": [
+                        { "text": " one", "offsets": { "from": 12000, "to": 12000 }, "p": 0.9, "t_dtw": -1 },
+                        { "text": " two", "offsets": { "from": 12000, "to": 12000 }, "p": 0.9, "t_dtw": -1 },
+                        { "text": " three", "offsets": { "from": 12000, "to": 12000 }, "p": 0.9, "t_dtw": -1 },
+                        { "text": " four", "offsets": { "from": 12000, "to": 12000 }, "p": 0.9, "t_dtw": -1 }
+                    ]
+                }
+            ]
+        });
+
+        let words = SoundCloudClient::extract_whisper_words_from_value(&json);
+        assert_eq!(words.len(), 6);
+        assert_eq!(words[0].0, "Front,");
+        assert_eq!(words[0].1, 773);
+        assert_eq!(words[1].0, "left.");
+        assert_eq!(words[1].1, 849);
+        assert!(words[2].1 < words[3].1 && words[3].1 < words[4].1 && words[4].1 < words[5].1);
+        assert_eq!(words[2].1, 1200);
+        assert!(words[5].1 < 1440);
     }
 }
 
