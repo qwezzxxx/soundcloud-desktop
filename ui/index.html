@@ -27208,8 +27208,22 @@
 
 
 
+    let lastMediaActionKey = '';
+    let lastMediaActionAt = 0;
+    function triggerMediaAction(action) {
+      const now = Date.now();
+      if (action === lastMediaActionKey && now - lastMediaActionAt < 250) return;
+      lastMediaActionKey = action;
+      lastMediaActionAt = now;
+      if (action === 'play_pause') togglePlay();
+      else if (action === 'play') { if (!isPlaying) togglePlay(); }
+      else if (action === 'pause') { if (isPlaying) togglePlay(); }
+      else if (action === 'next') playNextTrack();
+      else if (action === 'prev') playPrevTrack();
+    }
+
     window.addEventListener('keydown', (e) => {
-      if (recentlyPlayedDialog?.open) return;
+      if (e.isComposing || recentlyPlayedDialog?.open) return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       const target = e.target;
       const tag = (target?.tagName || '').toLowerCase();
@@ -27219,20 +27233,24 @@
         if (!['range', 'checkbox', 'radio', 'button', 'submit', 'color'].includes(type)) {
           return;
         }
+        if (type === 'range' && (target.id?.startsWith('eq-slider-') || target.id === 'crossfade-duration') && e.code.startsWith('Arrow')) {
+          return;
+        }
       }
 
-      if (!isPlatformLinux && e.key === 'MediaPlayPause') {
+      if (e.key === 'MediaPlayPause') {
         e.preventDefault();
-        togglePlay();
-      } else if (!isPlatformLinux && e.key === 'MediaTrackNext') {
+        if (!e.repeat) triggerMediaAction('play_pause');
+      } else if (e.key === 'MediaTrackNext') {
         e.preventDefault();
-        playNextTrack();
-      } else if (!isPlatformLinux && e.key === 'MediaTrackPrevious') {
+        if (!e.repeat) triggerMediaAction('next');
+      } else if (e.key === 'MediaTrackPrevious') {
         e.preventDefault();
-        playPrevTrack();
+        if (!e.repeat) triggerMediaAction('prev');
       } else if (e.code === 'Space') {
         e.preventDefault();
         e.stopPropagation();
+        if (e.repeat) return;
         if (target?.tagName === 'BUTTON' || target?.closest?.('button')) {
           target.closest?.('button')?.blur?.();
         }
@@ -27261,21 +27279,8 @@
 
 
         if (audioEngine) {
-
-
-
-
-
-
-
-          audioEngine.currentTime = Math.max(0, audioEngine.currentTime - 5);
-
-
-
-
-
-
-
+          const cur = Number.isFinite(audioEngine.currentTime) ? audioEngine.currentTime : 0;
+          audioEngine.currentTime = Math.max(0, cur - 5);
         }
 
 
@@ -27301,21 +27306,9 @@
 
 
         if (audioEngine) {
-
-
-
-
-
-
-
-          audioEngine.currentTime = Math.min(audioEngine.duration || 9999, audioEngine.currentTime + 5);
-
-
-
-
-
-
-
+          const cur = Number.isFinite(audioEngine.currentTime) ? audioEngine.currentTime : 0;
+          const dur = Number.isFinite(audioEngine.duration) && audioEngine.duration > 0 ? audioEngine.duration : 9999;
+          audioEngine.currentTime = Math.min(dur, cur + 5);
         }
 
 
@@ -27389,69 +27382,13 @@
 
 
       } else if (e.code === 'KeyM') {
-
-
-
-
-
-
-
         e.preventDefault();
-
-
-
-
-
-
-
-        toggleMute();
-
-
-
-
-
-
-
+        if (!e.repeat) toggleMute();
       } else if (e.code === 'KeyL') {
-
-
-
-
-
-
-
         e.preventDefault();
-
-
-
-
-
-
-
-        if (currentQueue[currentTrackIndex]) {
-
-
-
-
-
-
-
+        if (!e.repeat && currentQueue[currentTrackIndex]) {
           toggleLike(currentQueue[currentTrackIndex].id, currentQueue[currentTrackIndex]);
-
-
-
-
-
-
-
         }
-
-
-
-
-
-
-
       }
 
 
@@ -27476,11 +27413,7 @@
 
     if (window.__TAURI__?.event?.listen) {
       window.__TAURI__.event.listen('mpris-control', ({ payload }) => {
-        if (payload === 'play_pause') togglePlay();
-        else if (payload === 'play') { if (!isPlaying) togglePlay(); }
-        else if (payload === 'pause') { if (isPlaying) togglePlay(); }
-        else if (payload === 'next') playNextTrack();
-        else if (payload === 'prev') playPrevTrack();
+        triggerMediaAction(payload);
       });
     }
 
