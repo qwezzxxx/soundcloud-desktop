@@ -10447,6 +10447,7 @@
 
 
 
+    let latestLinuxSpectrum = null;
     const hasLinuxNativeAudio = isPlatformLinux && !!(window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke);
     function createLinuxAudioElement(slotIndex) {
       const target = new EventTarget();
@@ -10475,6 +10476,7 @@
       const startPoll = () => {
         if (pollTimer !== null) return;
         const gen = srcGeneration;
+        let tickCount = 0;
         pollTimer = setInterval(async () => {
           if (paused || !src || gen !== srcGeneration) {
             stopPoll();
@@ -10485,6 +10487,7 @@
             if (gen !== srcGeneration) return;
             if (st.error) {
               paused = true;
+              if (audioEngine === wrapper) latestLinuxSpectrum = null;
               stopPoll();
               target.dispatchEvent(new Event('error'));
               return;
@@ -10499,18 +10502,25 @@
             if (!seeking && Number.isFinite(st.position)) {
               currentTime = st.position;
             }
-            target.dispatchEvent(new Event('timeupdate'));
+            if (audioEngine === wrapper && Array.isArray(st.spectrum) && st.spectrum.length) {
+              latestLinuxSpectrum = st.spectrum;
+            }
+            tickCount++;
+            if (tickCount % 4 === 1) {
+              target.dispatchEvent(new Event('timeupdate'));
+            }
             if (st.ended && !ended) {
               ended = true;
               paused = true;
+              if (audioEngine === wrapper) latestLinuxSpectrum = null;
               stopPoll();
               target.dispatchEvent(new Event('ended'));
             }
           } catch (_) {}
-        }, 150);
+        }, 50);
       };
 
-      return {
+      const wrapper = {
         addEventListener: (...args) => target.addEventListener(...args),
         removeEventListener: (...args) => target.removeEventListener(...args),
         dispatchEvent: (ev) => target.dispatchEvent(ev),
@@ -10518,6 +10528,7 @@
           if (name === 'src') {
             srcGeneration++;
             stopPoll();
+            if (audioEngine === wrapper) latestLinuxSpectrum = null;
             src = '';
             paused = true;
             ended = false;
@@ -10549,6 +10560,7 @@
         pause: () => {
           paused = true;
           stopPoll();
+          if (audioEngine === wrapper) latestLinuxSpectrum = null;
           invoke('linux_audio_pause', { slot: slotIndex }).catch(() => {});
           target.dispatchEvent(new Event('pause'));
         },
@@ -10615,6 +10627,7 @@
         get crossOrigin() { return null; },
         set crossOrigin(_) {},
       };
+      return wrapper;
     }
 
     const playbackAudio = hasLinuxNativeAudio
@@ -26829,6 +26842,25 @@
             const position = audioEngine.currentTime || 0;
             const duration = audioEngine.duration;
             const follow = 1 - Math.exp(-dt / 0.45);
+            if (isPlatformLinux && latestLinuxSpectrum && latestLinuxSpectrum.length) {
+              const numBins = latestLinuxSpectrum.length;
+              bands.forEach((band, i) => {
+                const bStart = Math.min(numBins - 1, Math.floor(i * numBins / bands.length));
+                const bEnd = Math.min(numBins, Math.max(bStart + 1, Math.floor((i + 1) * numBins / bands.length)));
+                let level = 0;
+                for (let b = bStart; b < bEnd; b++) {
+                  const v = latestLinuxSpectrum[b] || 0;
+                  if (v > level) level = v;
+                }
+                const onset = Math.max(0, level - band.average);
+                band.average += (level - band.average) * follow;
+                const target = Math.min(1, level * 0.78 + onset * 0.80);
+                const response = target > band.level ? 0.028 : 0.12;
+                band.level += (target - band.level) * (1 - Math.exp(-dt / response));
+                setBarY1(band, band.baseline - band.travel * band.level);
+              });
+              return;
+            }
             let fftChunk = null;
             if (isPlatformLinux && linuxSpectrumChunks.length) {
               for (let c = 0; c < linuxSpectrumChunks.length; c++) {
@@ -27231,22 +27263,8 @@
 
 
 
-    let lastMediaActionKey = '';
-    let lastMediaActionAt = 0;
-    function triggerMediaAction(action) {
-      const now = Date.now();
-      if (action === lastMediaActionKey && now - lastMediaActionAt < 250) return;
-      lastMediaActionKey = action;
-      lastMediaActionAt = now;
-      if (action === 'play_pause') togglePlay();
-      else if (action === 'play') { if (!isPlaying) togglePlay(); }
-      else if (action === 'pause') { if (isPlaying) togglePlay(); }
-      else if (action === 'next') playNextTrack();
-      else if (action === 'prev') playPrevTrack();
-    }
-
     window.addEventListener('keydown', (e) => {
-      if (e.isComposing || recentlyPlayedDialog?.open) return;
+      if (recentlyPlayedDialog?.open) return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       const target = e.target;
       const tag = (target?.tagName || '').toLowerCase();
@@ -27256,30 +27274,20 @@
         if (!['range', 'checkbox', 'radio', 'button', 'submit', 'color'].includes(type)) {
           return;
         }
-        if (type === 'range' && (target.id?.startsWith('eq-slider-') || target.id === 'crossfade-duration') && e.code.startsWith('Arrow')) {
-          return;
-        }
       }
 
-      if (e.key === 'MediaPlayPause') {
+      if (!isPlatformLinux && e.key === 'MediaPlayPause') {
         e.preventDefault();
-        if (!e.repeat) triggerMediaAction('play_pause');
-      } else if (e.key === 'MediaPlay') {
+        togglePlay();
+      } else if (!isPlatformLinux && e.key === 'MediaTrackNext') {
         e.preventDefault();
-        if (!e.repeat) triggerMediaAction('play');
-      } else if (e.key === 'MediaPause' || e.key === 'MediaStop') {
+        playNextTrack();
+      } else if (!isPlatformLinux && e.key === 'MediaTrackPrevious') {
         e.preventDefault();
-        if (!e.repeat) triggerMediaAction('pause');
-      } else if (e.key === 'MediaTrackNext') {
-        e.preventDefault();
-        if (!e.repeat) triggerMediaAction('next');
-      } else if (e.key === 'MediaTrackPrevious') {
-        e.preventDefault();
-        if (!e.repeat) triggerMediaAction('prev');
+        playPrevTrack();
       } else if (e.code === 'Space') {
         e.preventDefault();
         e.stopPropagation();
-        if (e.repeat) return;
         if (target?.tagName === 'BUTTON' || target?.closest?.('button')) {
           target.closest?.('button')?.blur?.();
         }
@@ -27308,8 +27316,21 @@
 
 
         if (audioEngine) {
-          const cur = Number.isFinite(audioEngine.currentTime) ? audioEngine.currentTime : 0;
-          audioEngine.currentTime = Math.max(0, cur - 5);
+
+
+
+
+
+
+
+          audioEngine.currentTime = Math.max(0, audioEngine.currentTime - 5);
+
+
+
+
+
+
+
         }
 
 
@@ -27335,9 +27356,21 @@
 
 
         if (audioEngine) {
-          const cur = Number.isFinite(audioEngine.currentTime) ? audioEngine.currentTime : 0;
-          const dur = Number.isFinite(audioEngine.duration) && audioEngine.duration > 0 ? audioEngine.duration : 9999;
-          audioEngine.currentTime = Math.min(dur, cur + 5);
+
+
+
+
+
+
+
+          audioEngine.currentTime = Math.min(audioEngine.duration || 9999, audioEngine.currentTime + 5);
+
+
+
+
+
+
+
         }
 
 
@@ -27411,13 +27444,69 @@
 
 
       } else if (e.code === 'KeyM') {
+
+
+
+
+
+
+
         e.preventDefault();
-        if (!e.repeat) toggleMute();
+
+
+
+
+
+
+
+        toggleMute();
+
+
+
+
+
+
+
       } else if (e.code === 'KeyL') {
+
+
+
+
+
+
+
         e.preventDefault();
-        if (!e.repeat && currentQueue[currentTrackIndex]) {
+
+
+
+
+
+
+
+        if (currentQueue[currentTrackIndex]) {
+
+
+
+
+
+
+
           toggleLike(currentQueue[currentTrackIndex].id, currentQueue[currentTrackIndex]);
+
+
+
+
+
+
+
         }
+
+
+
+
+
+
+
       }
 
 
@@ -27442,7 +27531,11 @@
 
     if (window.__TAURI__?.event?.listen) {
       window.__TAURI__.event.listen('mpris-control', ({ payload }) => {
-        triggerMediaAction(payload);
+        if (payload === 'play_pause') togglePlay();
+        else if (payload === 'play') { if (!isPlaying) togglePlay(); }
+        else if (payload === 'pause') { if (isPlaying) togglePlay(); }
+        else if (payload === 'next') playNextTrack();
+        else if (payload === 'prev') playPrevTrack();
       });
     }
 

@@ -7,6 +7,7 @@ pub struct LinuxAudioState {
     pub paused: bool,
     pub ended: bool,
     pub error: Option<String>,
+    pub spectrum: Vec<f32>,
 }
 
 #[cfg(target_os = "linux")]
@@ -31,6 +32,7 @@ const GST_SEEK_FLAG_KEY_UNIT: c_int = 4;
 
 const GST_MESSAGE_EOS: u64 = 1;
 const GST_MESSAGE_ERROR: u64 = 2;
+const GST_MESSAGE_ELEMENT: u64 = 32_768;
 const GST_MESSAGE_DURATION_CHANGED: u64 = 262_144;
 const GST_MESSAGE_ASYNC_DONE: u64 = 2_097_152;
 
@@ -65,9 +67,15 @@ struct GstApi {
     gst_element_seek_simple: unsafe extern "C" fn(*mut c_void, c_int, c_int, i64) -> c_int,
     gst_element_get_bus: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
     gst_bus_pop_filtered: unsafe extern "C" fn(*mut c_void, u64) -> *mut c_void,
+    gst_message_get_structure: unsafe extern "C" fn(*mut c_void) -> *const c_void,
+    gst_structure_has_name: unsafe extern "C" fn(*const c_void, *const c_char) -> c_int,
+    gst_structure_get_value: unsafe extern "C" fn(*const c_void, *const c_char) -> *const c_void,
+    gst_value_list_get_size: unsafe extern "C" fn(*const c_void) -> c_uint,
+    gst_value_list_get_value: unsafe extern "C" fn(*const c_void, c_uint) -> *const c_void,
     gst_mini_object_unref: unsafe extern "C" fn(*mut c_void),
     gst_object_unref: unsafe extern "C" fn(*mut c_void),
     g_object_set: unsafe extern "C" fn(*mut c_void, *const c_char, ...),
+    g_value_get_float: unsafe extern "C" fn(*const c_void) -> f32,
     g_error_free: unsafe extern "C" fn(*mut c_void),
 }
 
@@ -111,9 +119,15 @@ fn gst_api() -> Result<&'static GstApi, String> {
             gst_element_seek_simple: load_sym(gst_lib, b"gst_element_seek_simple\0")?,
             gst_element_get_bus: load_sym(gst_lib, b"gst_element_get_bus\0")?,
             gst_bus_pop_filtered: load_sym(gst_lib, b"gst_bus_pop_filtered\0")?,
+            gst_message_get_structure: load_sym(gst_lib, b"gst_message_get_structure\0")?,
+            gst_structure_has_name: load_sym(gst_lib, b"gst_structure_has_name\0")?,
+            gst_structure_get_value: load_sym(gst_lib, b"gst_structure_get_value\0")?,
+            gst_value_list_get_size: load_sym(gst_lib, b"gst_value_list_get_size\0")?,
+            gst_value_list_get_value: load_sym(gst_lib, b"gst_value_list_get_value\0")?,
             gst_mini_object_unref: load_sym(gst_lib, b"gst_mini_object_unref\0")?,
             gst_object_unref: load_sym(gst_lib, b"gst_object_unref\0")?,
             g_object_set: load_sym(gobj_lib, b"g_object_set\0")?,
+            g_value_get_float: load_sym(gobj_lib, b"g_value_get_float\0")?,
             g_error_free: load_sym(glib_lib, b"g_error_free\0")?,
         };
         (api.gst_init)(ptr::null_mut(), ptr::null_mut());
@@ -136,6 +150,7 @@ struct GstSlot {
     muted: bool,
     position_s: f64,
     duration_s: f64,
+    spectrum: [f32; 24],
 }
 
 unsafe impl Send for GstSlot {}
@@ -175,7 +190,7 @@ impl GstSlot {
             }
 
             let mut gerr: *mut c_void = ptr::null_mut();
-            let desc = b"audioconvert ! equalizer-nbands name=onyx_eq num-bands=5 ! audiodynamic name=onyx_comp characteristics=1 mode=0 ratio=1.0 threshold=0.1 ! audioconvert\0";
+            let desc = b"audioconvert ! equalizer-nbands name=onyx_eq num-bands=5 ! audiodynamic name=onyx_comp characteristics=1 mode=0 ratio=1.0 threshold=0.1 ! spectrum name=onyx_spec bands=256 threshold=-78 interval=40000000 post-messages=true message-magnitude=true ! audioconvert\0";
             let filter_bin = (api.gst_parse_bin_from_description)(
                 desc.as_ptr() as *const c_char,
                 1,
@@ -226,6 +241,7 @@ impl GstSlot {
                 muted: false,
                 position_s: 0.0,
                 duration_s: 0.0,
+                spectrum: [0.0; 24],
             };
             slot.configure_bands(gains);
             slot.apply_norm(norm_enabled);
@@ -329,6 +345,7 @@ impl GstSlot {
         self.error = None;
         self.position_s = 0.0;
         self.duration_s = 0.0;
+        self.spectrum = [0.0; 24];
         Ok(())
     }
 
@@ -376,6 +393,7 @@ impl GstSlot {
         self.error = None;
         self.position_s = 0.0;
         self.duration_s = 0.0;
+        self.spectrum = [0.0; 24];
     }
 
     fn seek(&mut self, time_s: f64) {
@@ -429,6 +447,60 @@ impl GstSlot {
                         }
                         (api.gst_mini_object_unref)(msg);
                     }
+                    loop {
+                        let msg = (api.gst_bus_pop_filtered)(self.bus, GST_MESSAGE_ELEMENT);
+                        if msg.is_null() {
+                            break;
+                        }
+                        let st = (api.gst_message_get_structure)(msg);
+                        if !st.is_null()
+                            && (api.gst_structure_has_name)(
+                                st,
+                                b"spectrum\0".as_ptr() as *const c_char,
+                            ) != 0
+                        {
+                            let mag_val = (api.gst_structure_get_value)(
+                                st,
+                                b"magnitude\0".as_ptr() as *const c_char,
+                            );
+                            if !mag_val.is_null() {
+                                let count = (api.gst_value_list_get_size)(mag_val) as usize;
+                                if count >= 16 {
+                                    let bin_hz = 24000.0 / (count as f64);
+                                    for (i, slot_bin) in self.spectrum.iter_mut().enumerate() {
+                                        let ratio: f64 = (700.0 + 15000.0) / (700.0 + 35.0);
+                                        let lo = 700.0
+                                            * ((1.0 + 35.0 / 700.0)
+                                                * ratio.powf((i as f64) / 24.0)
+                                                - 1.0);
+                                        let hi = 700.0
+                                            * ((1.0 + 35.0 / 700.0)
+                                                * ratio.powf(((i + 1) as f64) / 24.0)
+                                                - 1.0);
+                                        let first = ((lo / bin_hz).floor() as usize).min(count - 1);
+                                        let end = ((hi / bin_hz).ceil() as usize)
+                                            .max(first + 1)
+                                            .min(count);
+                                        let mut peak = -78.0f32;
+                                        for b in first..end {
+                                            let gv = (api.gst_value_list_get_value)(
+                                                mag_val,
+                                                b as c_uint,
+                                            );
+                                            if !gv.is_null() {
+                                                let db = (api.g_value_get_float)(gv);
+                                                if db > peak {
+                                                    peak = db;
+                                                }
+                                            }
+                                        }
+                                        *slot_bin = ((peak + 78.0) / 68.0).clamp(0.0, 1.0);
+                                    }
+                                }
+                            }
+                        }
+                        (api.gst_mini_object_unref)(msg);
+                    }
                 }
 
                 if !self.src.is_empty() && self.error.is_none() {
@@ -453,6 +525,11 @@ impl GstSlot {
             paused: self.paused,
             ended: self.ended,
             error: self.error.clone(),
+            spectrum: if self.paused {
+                Vec::new()
+            } else {
+                self.spectrum.to_vec()
+            },
         }
     }
 }
@@ -569,6 +646,7 @@ impl GstSlot {
                 paused: true,
                 ended: false,
                 error: None,
+                spectrum: Vec::new(),
             })
         }
     }
@@ -705,6 +783,7 @@ pub fn linux_audio_get_state(slot: usize) -> Result<LinuxAudioState, String> {
             paused: true,
             ended: false,
             error: None,
+            spectrum: Vec::new(),
         })
     }
 }
