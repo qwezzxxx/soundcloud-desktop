@@ -10506,7 +10506,7 @@
               latestLinuxSpectrum = st.spectrum;
             }
             tickCount++;
-            if (tickCount % 4 === 1) {
+            if (tickCount % 6 === 1) {
               target.dispatchEvent(new Event('timeupdate'));
             }
             if (st.ended && !ended) {
@@ -10517,7 +10517,7 @@
               target.dispatchEvent(new Event('ended'));
             }
           } catch (_) {}
-        }, 50);
+        }, 33);
       };
 
       const wrapper = {
@@ -26801,7 +26801,7 @@
       let lastWaveSample = 0;
       let displayedBands = null;
 
-      const frameInterval = isPlatformLinux ? (1 / 24) : (1 / 60);
+      const frameInterval = 1 / 60;
 
       function setBarY1(band, nextVal) {
         const strVal = typeof nextVal === 'number' ? nextVal.toFixed(1) : String(nextVal);
@@ -26845,18 +26845,20 @@
             const follow = 1 - Math.exp(-dt / 0.45);
             if (isPlatformLinux && latestLinuxSpectrum && latestLinuxSpectrum.length) {
               const numBins = latestLinuxSpectrum.length;
+              const volScale = audioEngine.muted ? 0 : Math.sqrt(Math.max(0, Math.min(1, audioEngine.volume)));
+              const followAvg = 1 - Math.exp(-dt / 0.32);
               bands.forEach((band, i) => {
                 const bStart = Math.min(numBins - 1, Math.floor(i * numBins / bands.length));
                 const bEnd = Math.min(numBins, Math.max(bStart + 1, Math.floor((i + 1) * numBins / bands.length)));
-                let level = 0;
+                let sum = 0;
                 for (let b = bStart; b < bEnd; b++) {
-                  const v = latestLinuxSpectrum[b] || 0;
-                  if (v > level) level = v;
+                  sum += latestLinuxSpectrum[b] || 0;
                 }
+                const level = (sum / (bEnd - bStart)) * volScale;
                 const onset = Math.max(0, level - band.average);
-                band.average += (level - band.average) * follow;
-                const target = Math.min(1, level * 0.78 + onset * 0.80);
-                const response = target > band.level ? 0.028 : 0.12;
+                band.average += (level - band.average) * followAvg;
+                const target = Math.min(1, level * 0.84 + onset * 0.35);
+                const response = target > band.level ? 0.055 : 0.19;
                 band.level += (target - band.level) * (1 - Math.exp(-dt / response));
                 setBarY1(band, band.baseline - band.travel * band.level);
               });

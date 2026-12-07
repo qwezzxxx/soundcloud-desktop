@@ -13,6 +13,7 @@ pub struct LinuxAudioState {
 #[cfg(target_os = "linux")]
 mod imp {
     use super::LinuxAudioState;
+    use std::collections::VecDeque;
     use std::ffi::{CStr, CString};
     use std::os::raw::{c_char, c_double, c_int, c_uint, c_void};
     use std::ptr;
@@ -68,6 +69,7 @@ struct GstApi {
     gst_message_get_structure: unsafe extern "C" fn(*mut c_void) -> *const c_void,
     gst_structure_has_name: unsafe extern "C" fn(*const c_void, *const c_char) -> c_int,
     gst_structure_get_value: unsafe extern "C" fn(*const c_void, *const c_char) -> *const c_void,
+    gst_structure_get_uint64: unsafe extern "C" fn(*const c_void, *const c_char, *mut u64) -> c_int,
     gst_value_list_get_size: unsafe extern "C" fn(*const c_void) -> c_uint,
     gst_value_list_get_value: unsafe extern "C" fn(*const c_void, c_uint) -> *const c_void,
     gst_mini_object_unref: unsafe extern "C" fn(*mut c_void),
@@ -120,6 +122,7 @@ fn gst_api() -> Result<&'static GstApi, String> {
             gst_message_get_structure: load_sym(gst_lib, b"gst_message_get_structure\0")?,
             gst_structure_has_name: load_sym(gst_lib, b"gst_structure_has_name\0")?,
             gst_structure_get_value: load_sym(gst_lib, b"gst_structure_get_value\0")?,
+            gst_structure_get_uint64: load_sym(gst_lib, b"gst_structure_get_uint64\0")?,
             gst_value_list_get_size: load_sym(gst_lib, b"gst_value_list_get_size\0")?,
             gst_value_list_get_value: load_sym(gst_lib, b"gst_value_list_get_value\0")?,
             gst_mini_object_unref: load_sym(gst_lib, b"gst_mini_object_unref\0")?,
@@ -149,6 +152,7 @@ struct GstSlot {
     position_s: f64,
     duration_s: f64,
     spectrum: [f32; 24],
+    spec_queue: VecDeque<(f64, [f32; 24])>,
     has_spectrum: bool,
 }
 
@@ -189,7 +193,7 @@ impl GstSlot {
             }
 
             let mut gerr: *mut c_void = ptr::null_mut();
-            let desc = b"audioconvert ! equalizer-nbands name=onyx_eq num-bands=5 ! audiodynamic name=onyx_comp characteristics=1 mode=0 ratio=1.0 threshold=0.1 ! spectrum name=onyx_spec bands=256 threshold=-78 interval=40000000 post-messages=true message-magnitude=true ! audioconvert\0";
+            let desc = b"audioconvert ! equalizer-nbands name=onyx_eq num-bands=5 ! audiodynamic name=onyx_comp characteristics=1 mode=0 ratio=1.0 threshold=0.1 ! spectrum name=onyx_spec bands=512 threshold=-68 interval=25000000 post-messages=true message-magnitude=true ! audioconvert\0";
             let filter_bin = (api.gst_parse_bin_from_description)(
                 desc.as_ptr() as *const c_char,
                 1,
@@ -241,6 +245,7 @@ impl GstSlot {
                 position_s: 0.0,
                 duration_s: 0.0,
                 spectrum: [0.0; 24],
+                spec_queue: VecDeque::with_capacity(128),
                 has_spectrum: false,
             };
             slot.configure_bands(gains);
@@ -346,6 +351,7 @@ impl GstSlot {
         self.position_s = 0.0;
         self.duration_s = 0.0;
         self.spectrum = [0.0; 24];
+        self.spec_queue.clear();
         self.has_spectrum = false;
         Ok(())
     }
@@ -395,6 +401,7 @@ impl GstSlot {
         self.position_s = 0.0;
         self.duration_s = 0.0;
         self.spectrum = [0.0; 24];
+        self.spec_queue.clear();
         self.has_spectrum = false;
     }
 
@@ -413,6 +420,7 @@ impl GstSlot {
         }
         self.position_s = clamped;
         self.ended = false;
+        self.spec_queue.clear();
     }
 
     fn poll_state(&mut self) -> LinuxAudioState {
@@ -443,6 +451,12 @@ impl GstSlot {
                             b"spectrum\0".as_ptr() as *const c_char,
                         ) != 0
                         {
+                            let mut stream_ns: u64 = 0;
+                            let has_ts = (api.gst_structure_get_uint64)(
+                                st,
+                                b"stream-time\0".as_ptr() as *const c_char,
+                                &mut stream_ns,
+                            ) != 0;
                             let mag_val = (api.gst_structure_get_value)(
                                 st,
                                 b"magnitude\0".as_ptr() as *const c_char,
@@ -450,9 +464,10 @@ impl GstSlot {
                             if !mag_val.is_null() {
                                 let count = (api.gst_value_list_get_size)(mag_val) as usize;
                                 if count >= 16 {
-                                    let bin_hz = 24000.0 / (count as f64);
+                                    let bin_hz = 22050.0 / (count as f64);
                                     let ratio: f64 = (700.0 + 15000.0) / (700.0 + 35.0);
-                                    for (i, slot_bin) in self.spectrum.iter_mut().enumerate() {
+                                    let mut frame = [0.0f32; 24];
+                                    for (i, slot_bin) in frame.iter_mut().enumerate() {
                                         let lo = 700.0
                                             * ((1.0 + 35.0 / 700.0)
                                                 * ratio.powf((i as f64) / 24.0)
@@ -465,7 +480,7 @@ impl GstSlot {
                                         let end = ((hi / bin_hz).ceil() as usize)
                                             .max(first + 1)
                                             .min(count);
-                                        let mut peak = -78.0f32;
+                                        let mut peak = -68.0f32;
                                         for b in first..end {
                                             let gv = (api.gst_value_list_get_value)(
                                                 mag_val,
@@ -478,7 +493,22 @@ impl GstSlot {
                                                 }
                                             }
                                         }
-                                        *slot_bin = ((peak + 78.0) / 68.0).clamp(0.0, 1.0);
+                                        let lin = ((peak + 68.0) / 60.0).clamp(0.0, 1.0);
+                                        *slot_bin = lin.powf(1.35);
+                                    }
+                                    if has_ts {
+                                        let frame_t = (stream_ns as f64) / 1_000_000_000.0 + 0.0125;
+                                        if let Some(&(back_t, _)) = self.spec_queue.back() {
+                                            if frame_t + 0.5 < back_t {
+                                                self.spec_queue.clear();
+                                            }
+                                        }
+                                        if self.spec_queue.len() >= 160 {
+                                            self.spec_queue.pop_front();
+                                        }
+                                        self.spec_queue.push_back((frame_t, frame));
+                                    } else {
+                                        self.spectrum = frame;
                                     }
                                     self.has_spectrum = true;
                                 }
@@ -502,6 +532,27 @@ impl GstSlot {
                         self.duration_s = (dur_ns as f64) / 1_000_000_000.0;
                     }
                 }
+            }
+        }
+        if !self.spec_queue.is_empty() {
+            while self.spec_queue.len() >= 2 && self.spec_queue[1].0 <= self.position_s {
+                self.spec_queue.pop_front();
+            }
+            if self.spec_queue.len() >= 2 {
+                let (t0, ref s0) = self.spec_queue[0];
+                let (t1, ref s1) = self.spec_queue[1];
+                if self.position_s <= t0 {
+                    self.spectrum = *s0;
+                } else if t1 > t0 {
+                    let a = ((self.position_s - t0) / (t1 - t0)).clamp(0.0, 1.0) as f32;
+                    for i in 0..24 {
+                        self.spectrum[i] = s0[i] + (s1[i] - s0[i]) * a;
+                    }
+                } else {
+                    self.spectrum = *s1;
+                }
+            } else if let Some(&(_, ref only)) = self.spec_queue.front() {
+                self.spectrum = *only;
             }
         }
         LinuxAudioState {
