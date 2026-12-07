@@ -328,9 +328,9 @@
     /* Linux / WebKitGTK layout and rendering optimizations */
     html.platform-linux,
     html.platform-linux body {
-      font-family: "Inter", "Cantarell", "Noto Sans", "Ubuntu", system-ui, -apple-system, sans-serif;
+      font-family: "Inter", "Noto Sans", "Segoe UI", "Ubuntu", system-ui, -apple-system, sans-serif;
       -webkit-font-smoothing: antialiased;
-      text-rendering: optimizeSpeed;
+      text-rendering: optimizeLegibility;
       transition: none !important;
     }
     html.platform-linux body {
@@ -378,28 +378,37 @@
     html.platform-linux #immersive-lyrics-content {
       contain: layout style;
       scroll-behavior: auto !important;
-      -webkit-mask-image: none !important;
-      mask-image: none !important;
     }
     html.platform-linux .synced-lyric-line,
     html.platform-linux .synced-lyric-line.lyric-past,
     html.platform-linux .synced-lyric-line.lyric-future {
-      font-size: 1.5rem !important;
-      max-width: 86%;
+      font-size: 1.35rem !important;
+      font-weight: 500 !important;
+      max-width: 96%;
       will-change: auto !important;
       transition: opacity 0.14s linear, color 0.14s linear !important;
       filter: none !important;
       text-shadow: none !important;
     }
     html.platform-linux .synced-lyric-line.lyric-active {
-      font-size: 1.5rem !important;
-      max-width: 86%;
+      font-size: 1.85rem !important;
+      font-weight: 700 !important;
+      max-width: 96%;
       will-change: auto !important;
-      transform: scale(1.07);
+      transform: scale(1.02);
       transform-origin: left center;
       transition: transform 0.14s ease-out, opacity 0.14s linear, color 0.14s linear !important;
       filter: none !important;
       text-shadow: none !important;
+    }
+    @media (max-width: 768px) {
+      html.platform-linux .synced-lyric-line.lyric-future,
+      html.platform-linux .synced-lyric-line.lyric-past {
+        font-size: 1.15rem !important;
+      }
+      html.platform-linux .synced-lyric-line.lyric-active {
+        font-size: 1.45rem !important;
+      }
     }
     html.platform-linux .animate-blob-morph,
     html.platform-linux .animate-pulse,
@@ -984,15 +993,7 @@
 
 
 
-      scrollbar-width: thin;
-
-
-
-
-
-
-
-      scrollbar-color: rgba(255, 255, 255, 0.12) transparent;
+      scrollbar-width: none;
 
       overflow-x: hidden !important;
 
@@ -1012,7 +1013,7 @@
 
 
 
-      width: 4px;
+      width: 0px;
       height: 0px;
 
 
@@ -1451,12 +1452,17 @@
 
 
     .lyric-active.has-word-timings .lyric-word {
-      opacity: 0.66;
+      opacity: 0.44;
+      transition: opacity 0.1s linear;
+    }
+
+    .lyric-active.has-word-timings .lyric-word-done {
+      opacity: 0.90;
     }
 
     .lyric-active.has-word-timings .lyric-word-active {
       opacity: 1;
-      text-shadow: 0 0 0.25em color-mix(in srgb, currentColor 40%, transparent);
+      text-shadow: 0 0 0.35em color-mix(in srgb, currentColor 55%, transparent);
     }
 
     /* Active singing line: full line instantly illuminated in bold accent color */
@@ -2281,54 +2287,6 @@
 
 
       opacity: 0.50 !important;
-
-
-
-
-
-
-
-    }
-
-
-
-
-
-
-
-    body.theme-light .lyric-word {
-
-
-
-
-
-
-
-      background: linear-gradient(90deg, var(--lyric-color-active, #e11d48) var(--w-fill, 0%), rgba(15, 23, 42, 0.40) var(--w-fill, 0%));
-
-
-
-
-
-
-
-      -webkit-background-clip: text;
-
-
-
-
-
-
-
-      -webkit-text-fill-color: transparent;
-
-
-
-
-
-
-
-      background-clip: text;
 
 
 
@@ -6374,7 +6332,7 @@
 
 
 
-      <div id="tab-settings" class="tab-content"><div class="settings-shell"><header><h1>Настройки приложения</h1><span id="settings-wordmark" class="wordmark">ONYX v1.2.3</span></header><div class="layout"><nav aria-label="Разделы настроек"><button data-group="account">Аккаунт</button><button data-group="sound">Звук и караоке</button><button data-group="discord">Discord</button><button data-group="look">Оформление</button></nav><div class="content"><div id="settings-notice" role="status"></div><div id="settings-cards">
+      <div id="tab-settings" class="tab-content"><div class="settings-shell"><header><h1>Настройки приложения</h1><span id="settings-wordmark" class="wordmark">ONYX v1.2.4</span></header><div class="layout"><nav aria-label="Разделы настроек"><button data-group="account">Аккаунт</button><button data-group="sound">Звук и караоке</button><button data-group="discord">Discord</button><button data-group="look">Оформление</button></nav><div class="content"><div id="settings-notice" role="status"></div><div id="settings-cards">
         <div class="flex items-center justify-between">
           <h1 class="text-xl font-bold text-white">Настройки приложения</h1>
           <span id="settings-app-version" class="text-xs text-neutral-400 font-mono">ONYX Edition</span>
@@ -10463,6 +10421,7 @@
       let metadataFired = false;
       let pollTimer = null;
       let srcGeneration = 0;
+      let seekGeneration = 0;
       let pendingSrcPromise = Promise.resolve();
       const invoke = window.__TAURI__.core.invoke;
 
@@ -10482,6 +10441,7 @@
             stopPoll();
             return;
           }
+          const reqSeekGen = seekGeneration;
           try {
             const st = await invoke('linux_audio_get_state', { slot: slotIndex });
             if (gen !== srcGeneration) return;
@@ -10499,7 +10459,7 @@
                 target.dispatchEvent(new Event('loadedmetadata'));
               }
             }
-            if (!seeking && Number.isFinite(st.position)) {
+            if (!seeking && reqSeekGen === seekGeneration && Number.isFinite(st.position)) {
               currentTime = st.position;
             }
             if (audioEngine === wrapper && Array.isArray(st.spectrum) && st.spectrum.length) {
@@ -10591,6 +10551,8 @@
         get duration() { return Number.isFinite(duration) && duration > 0 ? duration : NaN; },
         get currentTime() { return currentTime; },
         set currentTime(val) {
+          seekGeneration++;
+          const mySeekGen = seekGeneration;
           const t = Math.max(0, Number(val) || 0);
           currentTime = t;
           ended = false;
@@ -10599,7 +10561,9 @@
           invoke('linux_audio_seek', { slot: slotIndex, timeS: t })
             .catch(() => {})
             .finally(() => {
-              seeking = false;
+              if (mySeekGen === seekGeneration) {
+                seeking = false;
+              }
               target.dispatchEvent(new Event('seeked'));
               target.dispatchEvent(new Event('timeupdate'));
             });
@@ -16437,8 +16401,12 @@
           playerCover.onerror = () => { playerCover.src = fallbackSvg; };
         }
         if (timeTotal) timeTotal.textContent = track.duration || "0:00";
-        if (timeElapsed) timeElapsed.textContent = "0:00";
-        if (progressBarFill) progressBarFill.style.width = "0%";
+        const resumePos = pendingSessionSeek?.trackId === String(track.id) ? (Number(pendingSessionSeek.time) || 0) : 0;
+        const resumeDur = Number(track.duration_ms) / 1000;
+        if (timeElapsed) timeElapsed.textContent = resumePos > 0 ? formatTime(resumePos) : "0:00";
+        if (progressBarFill) {
+          progressBarFill.style.width = (resumePos > 0 && resumeDur > 0 ? Math.min(100, resumePos / resumeDur * 100) : 0) + "%";
+        }
 
         try { updatePlayerLikeState(); } catch (_) {}
         updateQueueDrawer();
@@ -16505,10 +16473,23 @@
         const handlePlaybackStart = () => {
           if (requestId !== currentPlayRequestId) return;
           if (pendingSessionSeek?.trackId === String(track.id)) {
-            try {
-              audioEngine.currentTime = pendingSessionSeek.time;
-            } catch (_) {}
-            pendingSessionSeek = null;
+            const seekTime = Number(pendingSessionSeek.time) || 0;
+            if (seekTime > 0) {
+              const applySessionSeek = () => {
+                if (requestId !== currentPlayRequestId) return;
+                try {
+                  audioEngine.currentTime = seekTime;
+                } catch (_) {}
+                if (pendingSessionSeek?.trackId === String(track.id)) pendingSessionSeek = null;
+              };
+              if (!hasLinuxNativeAudio && audioEngine.readyState < 1) {
+                audioEngine.addEventListener('loadedmetadata', applySessionSeek, { once: true });
+              } else {
+                applySessionSeek();
+              }
+            } else {
+              pendingSessionSeek = null;
+            }
           }
           saveSessionState();
           recordRecentPlayback(track);
@@ -16984,7 +16965,7 @@
       maybeCrossfade();
       armEndOfTrackWatchdog();
       const now = Date.now();
-      if (now - lastSessionAutoSave >= 25000 && isPlaying) {
+      if (now - lastSessionAutoSave >= 3000 && isPlaying) {
         lastSessionAutoSave = now;
         saveSessionState(false);
       }
@@ -17001,7 +16982,7 @@
         }
 
         const immViewEl = document.getElementById('immersive-player-view');
-        const immOpen = Boolean(immViewEl && !immViewEl.classList.contains('translate-y-full'));
+        const immOpen = Boolean(immViewEl && !immViewEl.classList.contains('hidden'));
         if (immOpen && !isDraggingSeek) {
           const immFill = document.getElementById('immersive-progress-fill');
           if (immFill) immFill.style.width = `${pct}%`;
@@ -29411,7 +29392,31 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
           result.push(line);
         }
       }
-      return result.sort((a, b) => a.time - b.time);
+      result.sort((a, b) => a.time - b.time);
+      for (let i = 0; i < result.length; i++) {
+        const line = result[i];
+        if (line.words?.length) continue;
+        const tokens = line.text.match(/\S+\s*/g);
+        if (!tokens || tokens.length < 2) continue;
+        const nextTime = result[i + 1]?.time;
+        const weights = tokens.map(tok => Math.max(1, tok.trim().length) + 2);
+        const totalWeight = weights.reduce((acc, w) => acc + w, 0);
+        const rawGap = nextTime != null && nextTime > line.time ? nextTime - line.time : null;
+        const estDur = Math.max(1.8, Math.min(9.5, tokens.length * 0.65 + totalWeight * 0.04));
+        const lineDur = rawGap != null
+          ? (rawGap <= 10.0 ? Math.max(0.6, rawGap - 0.12) : Math.min(rawGap - 0.25, estDur))
+          : estDur;
+        if (lineDur <= 0.2) continue;
+        let accWeight = 0;
+        line.words = tokens.map((tok, idx) => {
+          const wTime = line.time + (lineDur * accWeight) / totalWeight;
+          accWeight += weights[idx];
+          return { text: tok, time: wTime };
+        });
+        line.wordEnd = line.time + lineDur;
+        line.estimatedWords = true;
+      }
+      return result;
     }
 
     function findLyricIndexBinary(linesArr, time) {
@@ -29433,15 +29438,19 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
       const nowPerf = performance.now();
       if (!force && nowPerf - lastLyricsSyncAt < 45) return;
       lastLyricsSyncAt = nowPerf;
-      // Proactive lead time (default +250ms) to compensate for audio driver latency & visual perception
-      const time = (audioEngine.currentTime || 0) + 0.25;
-      const lineIndex = findLyricIndexBinary(currentParsedLyrics, time);
+      const rawTime = audioEngine.currentTime || 0;
+      const lineTime = rawTime + 0.06;
+      const lineIndex = findLyricIndexBinary(currentParsedLyrics, lineTime);
       const lines = cachedLyricLineEls.length ? cachedLyricLineEls : Array.from(document.querySelectorAll('.synced-lyric-line'));
       if (!lines.length) return;
       const prevIndex = activeLyricIndex;
       const lineChanged = lineIndex !== prevIndex;
       if (lineChanged) {
-        lines[prevIndex]?.querySelector('.lyric-word-active')?.classList.remove('lyric-word-active');
+        if (prevIndex >= 0 && lines[prevIndex]) {
+          lines[prevIndex].querySelectorAll('.lyric-word-active, .lyric-word-done').forEach(el => {
+            el.classList.remove('lyric-word-active', 'lyric-word-done');
+          });
+        }
         activeLyricIndex = lineIndex;
         if (prevIndex >= 0 && lineIndex === prevIndex + 1 && lines[prevIndex] && lines[lineIndex]) {
           lines[prevIndex].classList.remove('lyric-active', 'lyric-future');
@@ -29466,22 +29475,22 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
       const activeLine = currentParsedLyrics[lineIndex];
       const words = activeLine?.words;
       let wordIndex = -1;
-      if (words && (activeLine.wordEnd == null || time < activeLine.wordEnd)) {
-        for (let index = 0; index < words.length && time >= words[index].time; index++) {
+      const lineFinished = Boolean(words && activeLine.wordEnd != null && rawTime >= activeLine.wordEnd);
+      if (words && !lineFinished) {
+        for (let index = 0; index < words.length && rawTime >= words[index].time; index++) {
           wordIndex = index;
         }
       }
-      if (lineChanged || wordIndex !== activeLyricWordIndex) {
+      const wordStateKey = lineFinished ? -2 : wordIndex;
+      if (lineChanged || wordStateKey !== activeLyricWordIndex) {
         const lineWords = lines[lineIndex]?.querySelectorAll('.lyric-word');
         if (lineWords?.length) {
-          if (!lineChanged && activeLyricWordIndex >= 0 && lineWords[activeLyricWordIndex]) {
-            lineWords[activeLyricWordIndex].classList.remove('lyric-word-active');
-          }
-          if (wordIndex >= 0 && lineWords[wordIndex]) {
-            lineWords[wordIndex].classList.add('lyric-word-active');
-          }
+          lineWords.forEach((wordEl, idx) => {
+            wordEl.classList.toggle('lyric-word-active', !lineFinished && idx === wordIndex);
+            wordEl.classList.toggle('lyric-word-done', lineFinished || (wordIndex >= 0 && idx < wordIndex));
+          });
         }
-        activeLyricWordIndex = wordIndex;
+        activeLyricWordIndex = wordStateKey;
       }
     }
 
@@ -30128,7 +30137,7 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
 
       syncPlayPauseState(false);
 
-
+      saveSessionState(true);
 
       logD('audioEngine: pause event fired');
 
@@ -30202,7 +30211,10 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
         }
       });
     }
-    onPlaybackAudio('seeked', () => updateLyricsSync(true));
+    onPlaybackAudio('seeked', () => {
+      updateLyricsSync(true);
+      if (playerSessionTrack) saveSessionState(false);
+    });
 
 
 
@@ -30383,7 +30395,7 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
     function usableCachedLyrics(lyrics) {
       if (!lyrics) return false;
       if (!lyrics.isAi) return true;
-      if (appConfig?.whisper_precise && (lyrics.whisperRevision || 0) < 2) return false;
+      if ((lyrics.whisperRevision || 0) < 5) return false;
       const text = whisperLyricLines(lyrics.syncedLyrics || lyrics.plainLyrics);
       if (!text) return false;
       const lines = stripLyricWordTags(text).replace(/\[\d+:\d+(?:\.\d+)?\]/g, '').split('\n')

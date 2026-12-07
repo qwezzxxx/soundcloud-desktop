@@ -18,6 +18,7 @@ mod imp {
     use std::os::raw::{c_char, c_double, c_int, c_uint, c_void};
     use std::ptr;
     use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
 
 const RTLD_LAZY: c_int = 1;
 const RTLD_GLOBAL: c_int = 0x100;
@@ -29,6 +30,7 @@ const GST_STATE_PLAYING: c_int = 4;
 
 const GST_FORMAT_TIME: c_int = 3;
 const GST_SEEK_FLAG_FLUSH: c_int = 1;
+const GST_SEEK_FLAG_ACCURATE: c_int = 2;
 const GST_SEEK_FLAG_KEY_UNIT: c_int = 4;
 
 const GST_MESSAGE_EOS: c_uint = 1;
@@ -151,6 +153,8 @@ struct GstSlot {
     muted: bool,
     position_s: f64,
     duration_s: f64,
+    pending_seek: Option<(f64, Instant)>,
+    deferred_seek: Option<(f64, Instant)>,
     spectrum: [f32; 24],
     spec_queue: VecDeque<(f64, [f32; 24])>,
     has_spectrum: bool,
@@ -244,6 +248,8 @@ impl GstSlot {
                 muted: false,
                 position_s: 0.0,
                 duration_s: 0.0,
+                pending_seek: None,
+                deferred_seek: None,
                 spectrum: [0.0; 24],
                 spec_queue: VecDeque::with_capacity(128),
                 has_spectrum: false,
@@ -350,6 +356,8 @@ impl GstSlot {
         self.error = None;
         self.position_s = 0.0;
         self.duration_s = 0.0;
+        self.pending_seek = None;
+        self.deferred_seek = None;
         self.spectrum = [0.0; 24];
         self.spec_queue.clear();
         self.has_spectrum = false;
@@ -400,26 +408,48 @@ impl GstSlot {
         self.error = None;
         self.position_s = 0.0;
         self.duration_s = 0.0;
+        self.pending_seek = None;
+        self.deferred_seek = None;
         self.spectrum = [0.0; 24];
         self.spec_queue.clear();
         self.has_spectrum = false;
     }
 
-    fn seek(&mut self, time_s: f64) {
-        let clamped = time_s.max(0.0);
-        if let Ok(api) = gst_api() {
-            unsafe {
-                let ns = (clamped * 1_000_000_000.0) as i64;
-                (api.gst_element_seek_simple)(
-                    self.playbin,
-                    GST_FORMAT_TIME,
-                    GST_SEEK_FLAG_FLUSH | GST_SEEK_FLAG_KEY_UNIT,
-                    ns,
-                );
+    fn try_gst_seek(&self, time_s: f64) -> bool {
+        let Ok(api) = gst_api() else { return false };
+        unsafe {
+            let ns = (time_s * 1_000_000_000.0) as i64;
+            if (api.gst_element_seek_simple)(
+                self.playbin,
+                GST_FORMAT_TIME,
+                GST_SEEK_FLAG_FLUSH | GST_SEEK_FLAG_ACCURATE,
+                ns,
+            ) != 0
+            {
+                return true;
             }
+            (api.gst_element_seek_simple)(
+                self.playbin,
+                GST_FORMAT_TIME,
+                GST_SEEK_FLAG_FLUSH | GST_SEEK_FLAG_KEY_UNIT,
+                ns,
+            ) != 0
         }
+    }
+
+    fn seek(&mut self, time_s: f64) {
+        let max_s = if self.duration_s > 0.0 {
+            (self.duration_s - 0.05).max(0.0)
+        } else {
+            f64::MAX
+        };
+        let clamped = time_s.max(0.0).min(max_s);
+        let now = Instant::now();
+        let sought_now = self.duration_s > 0.0 && self.try_gst_seek(clamped);
         self.position_s = clamped;
         self.ended = false;
+        self.pending_seek = Some((clamped, now));
+        self.deferred_seek = if sought_now { None } else { Some((clamped, now)) };
         self.spec_queue.clear();
     }
 
@@ -497,15 +527,20 @@ impl GstSlot {
                                     }
                                     if has_ts {
                                         let frame_t = (stream_ns as f64) / 1_000_000_000.0 + 0.0125;
-                                        if let Some(&(back_t, _)) = self.spec_queue.back() {
-                                            if frame_t + 0.5 < back_t {
-                                                self.spec_queue.clear();
+                                        let stale_pre_seek = self.pending_seek.is_some_and(|(target, _)| {
+                                            (frame_t - target).abs() > 1.5
+                                        });
+                                        if !stale_pre_seek {
+                                            if let Some(&(back_t, _)) = self.spec_queue.back() {
+                                                if frame_t + 0.5 < back_t {
+                                                    self.spec_queue.clear();
+                                                }
                                             }
+                                            if self.spec_queue.len() >= 160 {
+                                                self.spec_queue.pop_front();
+                                            }
+                                            self.spec_queue.push_back((frame_t, frame));
                                         }
-                                        if self.spec_queue.len() >= 160 {
-                                            self.spec_queue.pop_front();
-                                        }
-                                        self.spec_queue.push_back((frame_t, frame));
                                     } else {
                                         self.spectrum = frame;
                                     }
@@ -518,17 +553,55 @@ impl GstSlot {
                 }
 
                 if !self.src.is_empty() && self.error.is_none() {
-                    let mut pos_ns: i64 = -1;
-                    if (api.gst_element_query_position)(self.playbin, GST_FORMAT_TIME, &mut pos_ns) != 0
-                        && pos_ns >= 0
-                    {
-                        self.position_s = (pos_ns as f64) / 1_000_000_000.0;
-                    }
                     let mut dur_ns: i64 = -1;
                     if (api.gst_element_query_duration)(self.playbin, GST_FORMAT_TIME, &mut dur_ns) != 0
                         && dur_ns > 0
                     {
                         self.duration_s = (dur_ns as f64) / 1_000_000_000.0;
+                    }
+                    if self.duration_s > 0.0 {
+                        if let Some((target, started_at)) = self.deferred_seek {
+                            let max_s = (self.duration_s - 0.05).max(0.0);
+                            let clamped = target.max(0.0).min(max_s);
+                            if self.try_gst_seek(clamped) {
+                                self.deferred_seek = None;
+                                self.pending_seek = Some((clamped, Instant::now()));
+                                self.position_s = clamped;
+                                self.spec_queue.clear();
+                            } else if started_at.elapsed() >= Duration::from_secs(8) {
+                                self.deferred_seek = None;
+                            }
+                        }
+                    }
+                    let mut pos_ns: i64 = -1;
+                    if (api.gst_element_query_position)(self.playbin, GST_FORMAT_TIME, &mut pos_ns) != 0
+                        && pos_ns >= 0
+                    {
+                        let queried_s = (pos_ns as f64) / 1_000_000_000.0;
+                        if self.deferred_seek.is_some() {
+                            if let Some((target, _)) = self.pending_seek {
+                                self.position_s = target;
+                            }
+                        } else if let Some((target, started_at)) = self.pending_seek {
+                            if (queried_s - target).abs() <= 1.2
+                                || started_at.elapsed() >= Duration::from_millis(1200)
+                            {
+                                self.pending_seek = None;
+                                self.position_s = queried_s;
+                            } else {
+                                self.position_s = target;
+                            }
+                        } else {
+                            self.position_s = queried_s;
+                        }
+                    } else if let Some((target, started_at)) = self.pending_seek {
+                        if self.deferred_seek.is_none()
+                            && started_at.elapsed() >= Duration::from_millis(1200)
+                        {
+                            self.pending_seek = None;
+                        } else {
+                            self.position_s = target;
+                        }
                     }
                 }
             }
