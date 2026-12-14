@@ -6486,7 +6486,7 @@ fn is_soundcloud_api_url(raw: &str) -> bool {
     })
 }
 
-fn is_transcription_stream_url(raw: &str) -> bool {
+pub(crate) fn is_transcription_stream_url(raw: &str) -> bool {
     let Ok(url) = tauri::Url::parse(raw) else { return false; };
     if !url.username().is_empty() || url.password().is_some() { return false; }
     if crate::auth_server::is_registered_stream_url(&url) { return true; }

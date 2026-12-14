@@ -936,19 +936,6 @@
       border-color: rgba(0, 0, 0, 0.15);
     }
 
-    @keyframes artistWavePulse {
-      0%, 100% { height: 4px; }
-      50% { height: 16px; }
-    }
-    .artist-wave-bar {
-      width: 2.5px;
-      background: var(--accent, #f43f5e);
-      border-radius: 9999px;
-      animation: artistWavePulse 1.1s ease-in-out infinite;
-    }
-    .artist-wave-bar:nth-child(2) { animation-delay: 0.2s; }
-    .artist-wave-bar:nth-child(3) { animation-delay: 0.4s; }
-
     .artist-interactive-hint {
       position: relative;
       cursor: pointer;
@@ -4397,6 +4384,7 @@
   <link rel="stylesheet" href="profile.css">
   <link rel="stylesheet" href="wave_controls.css">
 <link rel="stylesheet" href="settings.css">
+<link rel="stylesheet" href="offline_library.css">
 </head>
 
 
@@ -4727,6 +4715,11 @@
 
         </button>
 
+        <button id="nav-btn-offline" type="button" class="nav-tab-btn p-2 text-neutral-400 hover:text-white flex items-center justify-center transition-colors cursor-pointer bg-transparent border-0 focus-visible:ring-2 focus-visible:ring-current rounded-lg select-none" title="Офлайн-библиотека" aria-label="Офлайн-библиотека" aria-controls="tab-offline" data-tab="tab-offline" style="pointer-events: auto !important;">
+          <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path id="offline-library-glyph" d="M12 3v12m-4-4 4 4 4-4M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/>
+          </svg>
+        </button>
 
 
 
@@ -6003,7 +5996,7 @@
 
       </div>
 
-      <div id="tab-library" class="tab-content space-y-6">
+      <div id="tab-library" class="tab-content">
 
 
 
@@ -6027,7 +6020,7 @@
 
 
 
-        <div class="flex items-end gap-6 pt-2 pb-4 border-b border-white/5">
+        <div class="flex items-end gap-6 py-2">
 
 
 
@@ -6055,7 +6048,6 @@
 
 
 
-            <span class="text-xs uppercase font-bold tracking-wider text-rose-400">Плейлист</span>
 
 
 
@@ -6173,6 +6165,9 @@
                   <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
                 </svg>
               </button>
+              <button id="offline-save-likes" type="button" disabled class="rounded-full border border-white/10 bg-white/5 px-3 py-2 text-xs font-semibold text-white hover:bg-white/10 disabled:opacity-40">
+                Скачать лайки
+              </button>
 
 
 
@@ -6212,62 +6207,7 @@
 
 
 
-        <!-- Table Column Headers (Clean without redundant artist column) -->
-
-
-
-
-
-
-
-        <div class="grid grid-cols-[40px_1fr_90px_60px] gap-4 px-4 py-2 text-[11px] font-semibold text-neutral-500 uppercase tracking-wider border-b border-white/5">
-
-
-
-
-
-
-
-          <div class="text-center">#</div>
-
-
-
-
-
-
-
-          <div>Название</div>
-
-
-
-
-
-
-
-          <div class="text-right">Время</div>
-
-
-
-
-
-
-
-          <div class="text-center">Лайк</div>
-
-
-
-
-
-
-
-        </div>
-
-
-
-
-
-
-
+        <p id="offline-liked-status" role="status" class="pt-2 text-xs text-neutral-400 empty:hidden"></p>
         <!-- Liked Songs List (Scrollable) -->
 
 
@@ -6308,9 +6248,41 @@
 
 
 
-            <!-- ========================================== -->
+      <section id="tab-offline" class="tab-content" aria-labelledby="offline-library-title">
+        <div class="offline-header">
+          <div class="offline-emblem" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <use href="#offline-library-glyph"/>
+            </svg>
+          </div>
+          <div class="offline-heading">
+            <h1 id="offline-library-title">Офлайн-библиотека</h1>
+            <p>Музыка, сохранённая на этом устройстве</p>
+          </div>
+        </div>
 
+        <section class="offline-tracks" aria-labelledby="offline-tracks-title">
+          <div class="offline-toolbar">
+            <h2 id="offline-tracks-title">Скачанные треки <span id="offline-count" class="offline-count" hidden></span></h2>
+            <button id="offline-play-all" type="button" class="offline-button offline-play-all" hidden>
+              <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13L19 12Z"/></svg>
+              Слушать всё
+            </button>
+          </div>
+          <p id="offline-status" role="status" class="offline-status"></p>
+          <div id="offline-empty" class="offline-empty" hidden>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M9 18V5l11-2v13M9 7l11-2"/><ellipse cx="6" cy="18" rx="3" ry="2"/><ellipse cx="17" cy="16" rx="3" ry="2"/>
+            </svg>
+            <h3>Пока нет скачанных треков</h3>
+            <p>Нажми стрелку загрузки в плеере или рядом с треком в «Лайках».</p>
+            <button type="button" class="offline-button" onclick="switchTab('tab-library')">Открыть лайки</button>
+          </div>
+          <ul id="offline-tracks-list"></ul>
+        </section>
+      </section>
 
+      <!-- ========================================== -->
 
 
 
@@ -6332,7 +6304,7 @@
 
 
 
-      <div id="tab-settings" class="tab-content"><div class="settings-shell"><header><h1>Настройки приложения</h1><span id="settings-wordmark" class="wordmark">ONYX v1.2.4</span></header><div class="layout"><nav aria-label="Разделы настроек"><button data-group="account">Аккаунт</button><button data-group="sound">Звук и караоке</button><button data-group="discord">Discord</button><button data-group="look">Оформление</button></nav><div class="content"><div id="settings-notice" role="status"></div><div id="settings-cards">
+      <div id="tab-settings" class="tab-content"><div class="settings-shell"><header><h1>Настройки приложения</h1><span id="settings-wordmark" class="wordmark">ONYX v1.2.4</span></header><div class="layout"><nav aria-label="Разделы настроек"><button data-group="account">Аккаунт</button><button data-group="sound">Звук и караоке</button><button data-group="downloads">Загрузки</button><button data-group="discord">Discord</button><button data-group="look">Оформление</button></nav><div class="content"><div id="settings-notice" role="status"></div><div id="settings-cards">
         <div class="flex items-center justify-between">
           <h1 class="text-xl font-bold text-white">Настройки приложения</h1>
           <span id="settings-app-version" class="text-xs text-neutral-400 font-mono">ONYX Edition</span>
@@ -6711,6 +6683,22 @@
             </div>
           </div>
         </div>
+        <section class="card-glass settings-downloads" aria-labelledby="settings-downloads-title" hidden>
+          <h2 id="settings-downloads-title" class="flex items-center">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <use href="#offline-library-glyph"/>
+            </svg>
+            Офлайн-загрузки
+          </h2>
+          <label class="settings-downloads-option">
+            <span>
+              <span id="offline-auto-title" class="settings-downloads-title">Автозагрузка лайков</span>
+              <span id="offline-auto-description" class="settings-downloads-description">Сохраняет текущие и новые лайки на этом устройстве.</span>
+            </span>
+            <input id="offline-auto-likes" class="sr-only" type="checkbox" role="switch" aria-labelledby="offline-auto-title" aria-describedby="offline-auto-description">
+            <span class="settings-downloads-switch" aria-hidden="true"></span>
+          </label>
+        </section>
       </div></div></div></div></div>
       <!-- ========================================== -->
 
@@ -7559,7 +7547,12 @@
 
 
 
-        <!-- Download Track MP3 Button -->
+        <button id="download-current-btn" type="button" disabled class="flex shrink-0 items-center justify-center rounded-full p-1.5 text-neutral-400 hover:bg-white/10 hover:text-white disabled:opacity-60" title="Скачать для офлайна" aria-label="Скачать для офлайна">
+          <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <defs><path id="offline-library-check" d="m5 12 4 4L19 6"/></defs>
+            <use href="#offline-library-glyph"/>
+          </svg>
+        </button>
 
 
 
@@ -9724,6 +9717,7 @@
 
   <script src="wave_engine.js"></script>
   <script src="settings.js"></script>
+  <script src="offline_library.js"></script>
   <script>
 
 
@@ -10941,6 +10935,7 @@
 
       try {
         localStorage.setItem('sc_desktop_active_tab', tabId);
+        if (tabId !== 'tab-artist') localStorage.removeItem('sc_desktop_artist_route');
         if (appConfig && appConfig.last_tab !== tabId) {
           appConfig.last_tab = tabId;
           scheduleSaveConfig(false);
@@ -10979,6 +10974,7 @@
           syncArtistTracksState(isPlaying);
         }
       }
+      if (tabId === 'tab-offline') OfflineLibrary.render();
 
       const scrollContainer = document.querySelector('#player-content-shell > .overflow-y-auto') || document.querySelector('.overflow-y-auto');
       if (scrollContainer) scrollContainer.scrollTop = 0;
@@ -15363,7 +15359,26 @@
     }
     window.saveSessionState = saveSessionState;
 
+    function restoreActiveTab(sessionTab) {
+      const savedTab = localStorage.getItem('sc_desktop_active_tab') || appConfig?.last_tab || sessionTab;
+      if (savedTab === 'tab-artist') {
+        let route;
+        try {
+          route = JSON.parse(localStorage.getItem('sc_desktop_artist_route'));
+        } catch (_) {}
+        if (typeof route?.identity === 'string' && route.identity.trim()) {
+          openArtistProfile(route.identity, playerSessionTrack, route.backTab);
+          return;
+        }
+      } else if (document.getElementById(savedTab)?.classList.contains('tab-content')) {
+        switchTab(savedTab);
+        return;
+      }
+      switchTab('tab-home');
+    }
+
     function restoreSessionState() {
+      let savedSessionTab;
       try {
         function readSession(key) {
           try { return JSON.parse(localStorage.getItem(key)); } catch (_) { return null; }
@@ -15379,6 +15394,7 @@
         const matchingDesktop = desktopSessions.filter(s => uid != null && s?.userId != null && String(s.userId) === String(uid));
         const session = newest([...userSessions, ...matchingDesktop]) || newest(desktopSessions.filter(s => s?.userId == null));
         if (!session) return;
+        savedSessionTab = session.activeTab;
 
         // Restore Volume
         if (session.volume !== undefined && typeof setVolume === 'function') {
@@ -15511,13 +15527,10 @@
           renderLikedTable();
         }
 
-        // Restore Active Tab
-        const savedTab = session.activeTab || localStorage.getItem('sc_desktop_active_tab');
-        if (savedTab && document.getElementById(savedTab)) {
-          switchTab(savedTab);
-        }
       } catch (err) {
         console.warn('restoreSessionState error:', err);
+      } finally {
+        restoreActiveTab(savedSessionTab);
       }
     }
     window.restoreSessionState = restoreSessionState;
@@ -15650,7 +15663,7 @@
 
     function warmStreamUrl(trackOrId) {
       const key = streamCacheKey(trackOrId);
-      if (!key || getCachedStreamUrl(trackOrId)) return Promise.resolve(null);
+      if (!key || OfflineLibrary.localSource(trackOrId) || getCachedStreamUrl(trackOrId)) return Promise.resolve(null);
       return requestStreamUrl(trackOrId).then(url => {
         if (url) cacheStreamUrl(trackOrId, url);
         return url;
@@ -15718,7 +15731,7 @@
       for (const idx of lookahead) {
         if (!stillCurrent()) return;
         const t = currentQueue[idx];
-        if (!t || !t.id || getCachedStreamUrl(t)) continue;
+        if (!t || !t.id || OfflineLibrary.localSource(t) || getCachedStreamUrl(t)) continue;
         await new Promise(r => setTimeout(r, 150));
         if (!stillCurrent()) return;
         await warmStreamUrl(t);
@@ -16218,7 +16231,7 @@
       preparedNextTrack = prepared;
       audio.volume = 0;
       try {
-        const info = getCachedStreamUrl(track) || await requestStreamUrl(track);
+        const info = OfflineLibrary.localSource(track) || getCachedStreamUrl(track) || await requestStreamUrl(track);
         if (preparedNextTrack !== prepared) return;
         if (info) cacheStreamUrl(track, info);
         const { url, hls } = streamDetails(info);
@@ -16369,6 +16382,7 @@
         if (!prepared) warmStreamUrl(track);
         if (isShuffle && track.id != null) shufflePlayedTrackIds.add(String(track.id));
         playerSessionTrack = track;
+        OfflineLibrary.updateButtons();
         currentlyPlayingTrackId = track.id;
         if (isPlatformLinux) void loadLinuxWaveform(track);
         updateRecentlyPlayedCurrentTrack();
@@ -16437,7 +16451,7 @@
 
         if (!track.id) return;
 
-        let streamInfo = prepared?.url || getCachedStreamUrl(track);
+        let streamInfo = prepared?.url || OfflineLibrary.localSource(track) || getCachedStreamUrl(track);
         if (!streamInfo) {
           setPlayerLoading(true);
           try {
@@ -17547,6 +17561,7 @@
 
     function syncPlayPauseState(playing) {
       syncProfileFavoriteCards(playing);
+      OfflineLibrary.syncPlayback(playing);
       if (typeof syncWavePlayButton === 'function') {
         syncWavePlayButton(Boolean(playing && isWaveActive && currentStationUrn === "my_wave"));
       }
@@ -17998,6 +18013,12 @@
       if (!likedTable._delegatedBound) {
         likedTable._delegatedBound = true;
         likedTable.addEventListener('click', (e) => {
+          const offlineButton = e.target.closest('.table-offline-btn');
+          if (offlineButton) {
+            const index = Number(offlineButton.closest('.liked-track-row').dataset.index);
+            OfflineLibrary.enqueue([likedTable._renderedTracks?.[index]]);
+            return;
+          }
           const likeBtn = e.target.closest('.table-like-btn');
           if (likeBtn) {
             e.stopPropagation();
@@ -18025,6 +18046,7 @@
 
       const likedTracks = allTracks.filter(t => t.liked !== false);
       likedTable._renderedTracks = likedTracks;
+      OfflineLibrary.syncLikes(likedTracks);
 
       document.getElementById('lib-count-text').textContent = `${likedTracks.length} треков`;
       document.getElementById('quick-liked-subtitle').textContent = `${likedTracks.length} треков • Открыть вкладку`;
@@ -18066,12 +18088,16 @@
             </div>
           </div>
           <div class="text-right text-xs font-mono text-neutral-400">${escapeMarkup(t.duration)}</div>
-          <div class="flex justify-center">
+          <div class="flex items-center justify-center gap-1">
+            <button type="button" class="table-offline-btn rounded p-1 text-neutral-400 hover:bg-white/10 hover:text-white disabled:opacity-60" title="Скачать для офлайна" aria-label="Скачать для офлайна" data-key="${escapeMarkup(streamCacheKey(t))}">
+              <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#offline-library-glyph"/></svg>
+            </button>
             <button class="table-like-btn p-1 hover:scale-125 active:scale-75 transition-transform cursor-pointer" style="color: var(--accent);" data-id="${escapeMarkup(t.id)}" title="Удалить из любимых">
               <svg class="w-4 h-4 fill-current" viewBox="0 0 24 24"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>
             </button>
           </div>
         `;
+        OfflineLibrary.updateButton(row.querySelector('.table-offline-btn'), streamCacheKey(t));
         frag.appendChild(row);
       });
       likedTable.appendChild(frag);
@@ -24174,6 +24200,7 @@
         localStorage.removeItem('sc_session_token');
         localStorage.removeItem('sc_session_profile');
         localStorage.removeItem('sc_desktop_active_tab');
+        localStorage.removeItem('sc_desktop_artist_route');
         localStorage.removeItem('sc_local_database');
         localStorage.removeItem('sc_local_user_profile');
         localStorage.removeItem('sc_last_track');
@@ -24190,6 +24217,7 @@
         appConfig.cached_mixed = null;
         appConfig.session = null;
         appConfig.last_track = null;
+        appConfig.last_tab = 'tab-home';
       }
 
       try {
@@ -27522,326 +27550,6 @@
         else if (payload === 'next') playNextTrack();
         else if (payload === 'prev') playPrevTrack();
       });
-    }
-
-
-
-
-
-
-
-    // 4. One-Click MP3 Track Download
-
-
-
-
-
-
-
-    const downloadCurrentBtn = document.getElementById('download-current-btn');
-
-
-
-
-
-
-
-    if (downloadCurrentBtn) {
-
-
-
-
-
-
-
-      downloadCurrentBtn.addEventListener('click', async () => {
-
-
-
-
-
-
-
-        const track = currentQueue[currentTrackIndex];
-
-
-
-
-
-
-
-        if (!track) {
-
-
-
-
-
-
-
-          notify('Включите трек для скачивания', 'ℹ️');
-
-
-
-
-
-
-
-          return;
-
-
-
-
-
-
-
-        }
-
-
-
-
-
-
-
-        notify(`⏳ Подготовка к скачиванию "${track.title}"...`, '⏳');
-
-
-
-
-
-
-
-        try {
-
-
-
-
-
-
-
-          const streamUrl = await api.getStreamUrl(track.id);
-
-
-
-
-
-
-
-          if (!streamUrl) throw new Error('Поток не найден');
-
-
-
-
-
-
-
-          // If progressive mp3, direct blob download
-
-
-
-
-
-
-
-          const cleanTitle = (track.title || 'Track').replace(/[\\/:*?"<>|]/g, '_');
-
-
-
-
-
-
-
-          const cleanArtist = (track.artist || 'SoundCloud').replace(/[\\/:*?"<>|]/g, '_');
-
-
-
-
-
-
-
-          const filename = `${cleanArtist} - ${cleanTitle}.mp3`;
-
-
-
-
-
-
-
-          const res = await fetch(streamUrl);
-
-
-
-
-
-
-
-          if (res.ok) {
-
-
-
-
-
-
-
-            const blob = await res.blob();
-
-
-
-
-
-
-
-            const blobUrl = URL.createObjectURL(blob);
-
-
-
-
-
-
-
-            const a = document.createElement('a');
-
-
-
-
-
-
-
-            a.href = blobUrl;
-
-
-
-
-
-
-
-            a.download = filename;
-
-
-
-
-
-
-
-            document.body.appendChild(a);
-
-
-
-
-
-
-
-            a.click();
-
-
-
-
-
-
-
-            a.remove();
-
-
-
-
-
-
-
-            setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
-
-
-
-
-
-
-
-            notify(`✅ Трек "${track.title}" скачан!`, '📥');
-
-
-
-
-
-
-
-          } else {
-
-
-
-
-
-
-
-            // Stream URL direct fallback
-
-
-
-
-
-
-
-            window.open(streamUrl, '_blank');
-
-
-
-
-
-
-
-            notify(`Открыт поток для сохранения: ${filename}`, '🌐');
-
-
-
-
-
-
-
-          }
-
-
-
-
-
-
-
-        } catch (err) {
-
-
-
-
-
-
-
-          console.warn('Download error:', err);
-
-
-
-
-
-
-
-          notify(`Не удалось скачать: ${err.message || 'Ошибка сети'}`, '❌');
-
-
-
-
-
-
-
-        }
-
-
-
-
-
-
-
-      });
-
-
-
-
-
-
-
     }
 
 
@@ -33623,6 +33331,7 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
       update();
     }
     initClient().finally(() => {
+      void OfflineLibrary.start();
       animateHomeWelcome();
       if (getInvoke()) api.winShow().catch(error => console.warn('Could not show ONYX:', error));
     });
@@ -33694,8 +33403,17 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
       if (identity) openArtistProfile(identity, track);
     }
 
+    function saveArtistRoute(identity) {
+      try {
+        localStorage.setItem('sc_desktop_artist_route', JSON.stringify({
+          identity: String(identity),
+          backTab: previousTabBeforeArtist
+        }));
+      } catch (_) {}
+    }
+
     let artistProfileRequest = 0;
-    async function openArtistProfile(artistIdOrName, sourceTrack = null) {
+    async function openArtistProfile(artistIdOrName, sourceTrack = null, backTab = getActiveTabId()) {
       if (!artistIdOrName) return;
       const request = ++artistProfileRequest;
       const avatarImg = document.getElementById('artist-avatar-img');
@@ -33706,7 +33424,12 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
       avatarImg.removeAttribute('src');
       initials.textContent = '';
       ambientBg.style.backgroundImage = '';
-      previousTabBeforeArtist = localStorage.getItem('sc_desktop_active_tab') || 'tab-home';
+      if (backTab !== 'tab-artist') {
+        previousTabBeforeArtist = document.getElementById(backTab)?.classList.contains('tab-content') ? backTab : 'tab-home';
+      }
+      currentArtistData = null;
+      currentArtistTracks = [];
+      saveArtistRoute(artistIdOrName);
       switchTab('tab-artist');
 
       const scrollContainer = document.querySelector('.overflow-y-auto');
@@ -33736,6 +33459,7 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
         if (!artist) throw new Error("Исполнитель не найден");
 
         currentArtistData = artist;
+        if (artist.id != null && getActiveTabId() === 'tab-artist') saveArtistRoute(artist.id);
         updateArtistFavBtn();
 
         if (nameEl) {
@@ -33821,13 +33545,10 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
 
       tracks.forEach((t, idx) => {
         const item = document.createElement('div');
-        const isCurrent = currentQueue && currentTrackIndex >= 0 && currentQueue[currentTrackIndex] && String(currentQueue[currentTrackIndex].id) === String(t.id);
-        const isThisPlaying = isCurrent && isPlaying;
         const isLiked = allTracks.some(x => String(x.id) === String(t.id) && x.liked !== false);
 
-        item.className = `artist-track-item flex items-center justify-between p-3 rounded-2xl hover:bg-white/5 transition cursor-pointer group ${isCurrent ? 'bg-white/[0.07] border border-white/10' : ''}`;
+        item.className = 'artist-track-item flex items-center justify-between p-3 rounded-2xl hover:bg-white/5 transition cursor-pointer group';
         item.dataset.trackId = String(t.id);
-        item.dataset.trackIndex = String(idx);
 
         item.onclick = (e) => {
           if (e.target.closest('.search-like-btn')) return;
@@ -33839,20 +33560,17 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
         item.innerHTML = `
           <div class="flex items-center gap-3.5 min-w-0 flex-1">
             <div class="artist-track-num w-6 text-center text-xs text-neutral-500 font-medium shrink-0 flex items-center justify-center">
-              ${isThisPlaying ? `
-                <div class="flex items-end justify-center gap-[2px] h-4">
-                  <span class="artist-wave-bar"></span>
-                  <span class="artist-wave-bar"></span>
-                  <span class="artist-wave-bar"></span>
-                </div>
-              ` : `<span>${idx + 1}</span>`}
+              <span class="artist-track-position">${idx + 1}</span>
+              <span class="artist-track-meter" aria-hidden="true">
+                <span></span><span></span><span></span>
+              </span>
             </div>
             <div class="relative w-11 h-11 rounded-xl overflow-hidden shrink-0 border border-white/5 shadow-sm">
               <img loading="lazy" decoding="async" src="${escapeMarkup(t.cover || DEFAULT_COVER)}" onerror="this.onerror=null; this.src=DEFAULT_COVER;" class="w-full h-full object-cover">
             </div>
             <div class="min-w-0 flex-1 pr-2">
               <div class="flex items-center gap-1.5">
-                <span class="artist-track-title text-xs font-bold ${isCurrent ? 'text-rose-400' : 'text-white group-hover:text-white'} truncate" style="${isCurrent ? 'color: var(--accent);' : ''}">${escapeMarkup(t.title || 'Untitled Track')}</span>
+                <span class="artist-track-title text-xs font-bold text-white truncate">${escapeMarkup(t.title || 'Untitled Track')}</span>
               </div>
               <div class="text-[11px] text-neutral-400 truncate mt-0.5">${escapeMarkup(t.artist || 'Unknown Artist')}</div>
             </div>
@@ -33875,6 +33593,7 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
 
         container.appendChild(item);
       });
+      syncArtistTracksState();
     }
 
     let currentPlayingAlbumUrl = null;
@@ -33887,46 +33606,14 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
       const currentId = currentTrack ? String(currentTrack.id) : null;
       const rows = container.querySelectorAll('.artist-track-item');
       rows.forEach(row => {
-        const rowId = row.dataset.trackId;
-        const rowIdx = parseInt(row.dataset.trackIndex, 10);
-        const isCurrent = Boolean(currentId && rowId && currentId === rowId);
-        const isThisPlaying = isCurrent && playing;
-        const nextState = isThisPlaying ? 'playing' : isCurrent ? 'paused' : 'idle';
+        const isCurrent = currentId === row.dataset.trackId;
+        const nextState = isCurrent ? (playing ? 'playing' : 'paused') : 'idle';
         if (row.dataset.state === nextState) return;
         row.dataset.state = nextState;
-
         if (isCurrent) {
-          row.classList.add('bg-white/[0.07]', 'border', 'border-white/10');
+          row.setAttribute('aria-current', 'true');
         } else {
-          row.classList.remove('bg-white/[0.07]', 'border', 'border-white/10');
-        }
-
-        const titleEl = row.querySelector('.artist-track-title');
-        if (titleEl) {
-          if (isCurrent) {
-            titleEl.classList.add('text-rose-400');
-            titleEl.classList.remove('text-white', 'group-hover:text-white');
-            titleEl.style.color = 'var(--accent)';
-          } else {
-            titleEl.classList.remove('text-rose-400');
-            titleEl.classList.add('text-white', 'group-hover:text-white');
-            titleEl.style.color = '';
-          }
-        }
-
-        const numCol = row.querySelector('.artist-track-num');
-        if (numCol) {
-          if (isCurrent) {
-            numCol.innerHTML = `
-              <div class="flex items-end justify-center gap-[2px] h-4">
-                <span class="artist-wave-bar" style="animation-play-state: ${isThisPlaying ? 'running' : 'paused'};"></span>
-                <span class="artist-wave-bar" style="animation-play-state: ${isThisPlaying ? 'running' : 'paused'};"></span>
-                <span class="artist-wave-bar" style="animation-play-state: ${isThisPlaying ? 'running' : 'paused'};"></span>
-              </div>
-            `;
-          } else {
-            numCol.innerHTML = `<span>${rowIdx + 1}</span>`;
-          }
+          row.removeAttribute('aria-current');
         }
       });
     }

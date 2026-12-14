@@ -255,3 +255,61 @@ body.theme-custom #tab-artist :is(.text-neutral-400,.text-neutral-300,.text-neut
 body.theme-custom #tab-artist .text-white { color:var(--custom-ink) !important; }
 body.theme-custom #artist-play-all-btn { background:var(--accent) !important; color:var(--accent-contrast) !important; }
 body.theme-custom #artist-play-all-btn :is(svg,span) { color:inherit !important; fill:currentColor !important; }
+
+#artist-tracks-list {
+  --artist-track-highlight: #fff;
+}
+
+.theme-light #artist-tracks-list {
+  --artist-track-highlight: #162339;
+}
+
+.theme-custom #artist-tracks-list {
+  --artist-track-highlight: var(--custom-ink);
+}
+
+.artist-track-item[aria-current="true"] {
+  background-image: linear-gradient(110deg,
+    color-mix(in srgb, var(--artist-track-highlight) 17%, transparent),
+    color-mix(in srgb, var(--artist-track-highlight) 5%, transparent) 82%);
+  outline: 1px solid color-mix(in srgb, var(--artist-track-highlight) 20%, transparent);
+  outline-offset: -1px;
+}
+
+.artist-track-item[aria-current="true"] .artist-track-title {
+  color: var(--accent);
+}
+
+.artist-track-meter {
+  display: none;
+  align-items: flex-end;
+  gap: 2px;
+  color: var(--artist-track-highlight);
+}
+
+.artist-track-item[aria-current="true"] .artist-track-position { display: none; }
+.artist-track-item[aria-current="true"] .artist-track-meter { display: inline-flex; }
+
+.artist-track-meter span {
+  width: 3px;
+  height: 9px;
+  background: currentColor;
+  border-radius: 2px;
+  transform-origin: bottom;
+}
+
+.artist-track-meter span:nth-child(2) { height: 15px; }
+.artist-track-meter span:nth-child(3) { height: 11px; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .artist-track-item[data-state="playing"] .artist-track-meter span {
+    animation: artist-track-meter-pulse .9s ease-in-out infinite alternate;
+  }
+  .artist-track-item[data-state="playing"] .artist-track-meter span:nth-child(2) { animation-delay: -.55s; }
+  .artist-track-item[data-state="playing"] .artist-track-meter span:nth-child(3) { animation-delay: -.28s; }
+}
+
+@keyframes artist-track-meter-pulse {
+  from { transform: scaleY(.5); }
+  to { transform: scaleY(1); }
+}
