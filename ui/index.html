@@ -1453,7 +1453,6 @@
 
     .lyric-active.has-word-timings .lyric-word {
       opacity: 0.44;
-      transition: opacity 0.1s linear;
     }
 
     .lyric-active.has-word-timings .lyric-word-done {
@@ -1462,6 +1461,7 @@
 
     .lyric-active.has-word-timings .lyric-word-active {
       opacity: 1;
+      transition: none;
       text-shadow: 0 0 0.35em color-mix(in srgb, currentColor 55%, transparent);
     }
 
@@ -1474,6 +1474,7 @@
 
 
     .synced-lyric-line.lyric-active {
+      transition-property: transform;
 
 
 
@@ -6477,7 +6478,7 @@
                   <span>Караоке с Whisper</span>
                   <span class="px-2 py-0.5 rounded-full text-[9px] font-bold bg-rose-500/20 text-rose-300 border border-rose-500/30">AI</span>
                 </div>
-                <div class="text-[11px] text-neutral-400 mt-0.5">Распознавать слова и расставлять тайминги, если готового караоке нет в базе</div>
+                <div class="text-[11px] text-neutral-400 mt-0.5">Подготавливать текст и тайминги слов при запуске трека</div>
               </div>
             </div>
             <label class="relative inline-flex items-center cursor-pointer">
@@ -6485,7 +6486,7 @@
             </label>
           </div>
           <p class="text-[11px] text-neutral-400 leading-relaxed border-t border-white/5 pt-2.5">
-            Работает локально только при открытом экране караоке, не нагружает ПК в фоне и при наличии текста с Genius/описания выравнивает тайминги по оригинальным словам (модель ~57 МБ + VAD ~1 МБ).
+            Whisper обрабатывает текущий трек локально в фоне. Готовый текст показывается сразу, пока Whisper уточняет тайминги слов. При первом запуске скачивается модель (~57 МБ) и VAD (~1 МБ).
           </p>
           <label class="flex items-center justify-between gap-3 border-t border-white/5 pt-2.5 cursor-pointer">
             <span>
@@ -15480,6 +15481,7 @@
           warmStreamUrl(track);
           playerSessionTrack = track;
           currentlyPlayingTrackId = track.id;
+          void prefetchLyricsForTrack(track);
           syncProfileFavoriteCards(false);
           updateRecentlyPlayedCurrentTrack();
 
@@ -15679,7 +15681,7 @@
     }
 
     async function prefetchLyricsForTrack(track) {
-      if (!track || !track.id) return;
+      if (!track?.id || localStorage.getItem('custom_lyrics_' + track.id)?.trim()) return;
       const cacheKey = trackLyricsKey(track);
       if (usableCachedLyrics(lyricsCache.get(cacheKey))) return;
       const cached = readTrackLyricsCache(track);
@@ -15708,10 +15710,8 @@
         ? getShuffleUpcomingIndices().filter(i => i !== index).slice(0, 2)
         : [index + 1, index + 2].filter(i => i >= 0 && i < currentQueue.length);
 
-      // 2. Prefetch and pre-transcribe lyrics in advance before the song plays!
-      setTimeout(() => {
-        if (stillCurrent()) prefetchLyricsForTrack(nextT);
-      }, 1200);
+      // Fetch published lyrics for the next track without running Whisper for skipped tracks.
+      void prefetchLyricsForTrack(nextT);
 
       // Warm sequentially so YouTube fallback tracks don't spawn competing yt-dlp processes.
       await warmStreamUrl(nextT);
@@ -16420,20 +16420,13 @@
 
 
 
-                // Lyrics & Immersive View update on track change
-        if (typeof updateImmersiveTrackView === 'function') {
-          updateImmersiveTrackView(track, true);
-        } else if (typeof updateImmersiveTrackInfo === 'function') {
-          updateImmersiveTrackInfo(track, true);
-        } else if (typeof fetchLyricsForTrack === 'function') {
-          fetchLyricsForTrack(track);
-        }
-
         if (!prepared) {
           const previousHls = currentHls;
           currentHls = null;
           releasePlaybackMedia(audioEngine, previousHls);
         }
+
+        updateImmersiveTrackView(track, true);
 
         if (!track.id) return;
 
@@ -26808,7 +26801,6 @@
           lastWaveSample = 0;
         }
         if (!playing || !visible) return;
-        if (karaoke) updateLyricsSync();
         if (!analyserNode && !isPlatformLinux && !karaoke) return;
         visualizerAnimFrameId = requestAnimationFrame(renderVisualizer);
         const t = performance.now() / 1000;
@@ -26949,6 +26941,7 @@
         if (nextVis === nativeWindowVisible) return;
         nativeWindowVisible = nextVis;
         refreshVisualizer();
+        refreshLyricsSync();
       }).catch(console.warn);
       refreshVisualizer();
     }
@@ -28761,32 +28754,13 @@
         try { updatePlayerLikeState(); } catch (_) {}
       }
 
-      // Reset lyrics state immediately on track change so previous song lyrics vanish
-      const lyricsContainer = document.getElementById('immersive-lyrics-content');
-      const syncBadge = document.getElementById('lyrics-synced-badge');
       if (isTrackChange) {
-        if (typeof currentParsedLyrics !== 'undefined') currentParsedLyrics = [];
-        if (typeof cachedLyricLineEls !== 'undefined') cachedLyricLineEls = [];
-        if (typeof activeLyricIndex !== 'undefined') activeLyricIndex = -1;
-        if (typeof activeLyricWordIndex !== 'undefined') activeLyricWordIndex = -1;
-        if (typeof isUserScrollingLyrics !== 'undefined') isUserScrollingLyrics = false;
-        if (syncBadge) syncBadge.classList.add('hidden');
-        if (lyricsContainer) {
-          lyricsContainer.scrollTop = 0;
-          lyricsContainer.innerHTML = `
-            <div class="flex items-center justify-center py-24 select-none">
-              <div class="flex items-center gap-3 text-neutral-400">
-                <svg class="w-5 h-5 animate-spin text-rose-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"></path></svg>
-                <span class="text-sm font-medium tracking-wide">Поиск текста...</span>
-              </div>
-            </div>
-          `;
-        }
+        isUserScrollingLyrics = false;
+        clearTimeout(userScrollTimer);
+        document.getElementById('immersive-lyrics-content').scrollTop = 0;
       }
 
-      if (typeof fetchLyricsForTrack === 'function') {
-        fetchLyricsForTrack(track);
-      }
+      fetchLyricsForTrack(track);
     }
 
     function updateImmersiveTrackInfo(track, isTrackChange = false) {
@@ -29318,7 +29292,7 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
     let activeLyricIndex = -1;
     let activeLyricWordIndex = -1;
     var cachedLyricLineEls = [];
-    var lastLyricsSyncAt = 0;
+    let lyricsSyncFrame = null;
 
 
 
@@ -29343,11 +29317,11 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
 
 
     function normalizeLyricWordTags(text) {
-      return text.replace(/&lt;(\d{2,}:\d{2}(?:\.\d{1,3})?)&gt;/gi, '<$1>');
+      return text.replace(/&lt;(\d+:\d{2}(?:\.\d{1,3})?)&gt;/gi, '<$1>');
     }
 
     function stripLyricWordTags(text) {
-      return normalizeLyricWordTags(text).replace(/<\d{2,}:\d{2}(?:\.\d{1,3})?>/g, '');
+      return normalizeLyricWordTags(text).replace(/<\d+:\d{2}(?:\.\d{1,3})?>/g, '');
     }
 
     function isHallucinationLine(text) {
@@ -29356,7 +29330,7 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
       return /субтитр|subtitl|dimator|дима\s*торжок|диматор|корректор|подогнал|симон|семкин|семецкая|синецкая|сухиашвили|кулакова|егорова|редактор\s+субтитров|community\.org|opensubtitles|amara\.org|подписывайтесь|ставьте\s+лайк|приятного\s+просмотра|thank\s+you\s+for\s+watching|thanks\s+for\s+watching/i.test(lower);
     }
 
-    function parseLrc(lrcText) {
+    function parseLrc(lrcText, estimateWords = true) {
       if (!lrcText) return [];
       let fileOffset = 0;
       const offsetMatch = /\[offset:\s*([+-]?\d+)\s*\]/i.exec(lrcText);
@@ -29392,7 +29366,13 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
           result.push(line);
         }
       }
+      if (estimateWords) {
+        for (const line of result) {
+          if (line.words?.length) line.time = Math.min(line.time, line.words[0].time);
+        }
+      }
       result.sort((a, b) => a.time - b.time);
+      if (!estimateWords) return result;
       for (let i = 0; i < result.length; i++) {
         const line = result[i];
         if (line.words?.length) continue;
@@ -29402,10 +29382,10 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
         const weights = tokens.map(tok => Math.max(1, tok.trim().length) + 2);
         const totalWeight = weights.reduce((acc, w) => acc + w, 0);
         const rawGap = nextTime != null && nextTime > line.time ? nextTime - line.time : null;
-        const estDur = Math.max(1.8, Math.min(9.5, tokens.length * 0.65 + totalWeight * 0.04));
-        const lineDur = rawGap != null
-          ? (rawGap <= 10.0 ? Math.max(0.6, rawGap - 0.12) : Math.min(rawGap - 0.25, estDur))
-          : estDur;
+        const estDur = Math.max(1.1, Math.min(5.2, tokens.length * 0.34 + totalWeight * 0.022));
+        // A gap between line markers can contain silence. Don't stretch estimated
+        // word timings across the entire gap.
+        const lineDur = rawGap != null ? Math.min(estDur, rawGap - 0.12) : estDur;
         if (lineDur <= 0.2) continue;
         let accWeight = 0;
         line.words = tokens.map((tok, idx) => {
@@ -29414,7 +29394,6 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
           return { text: tok, time: wTime };
         });
         line.wordEnd = line.time + lineDur;
-        line.estimatedWords = true;
       }
       return result;
     }
@@ -29433,14 +29412,28 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
       return ans;
     }
 
-    function updateLyricsSync(force = false) {
-      if (!currentParsedLyrics?.length || document.hidden || !nativeWindowVisible || immersiveView.classList.contains('hidden')) return;
-      const nowPerf = performance.now();
-      if (!force && nowPerf - lastLyricsSyncAt < 45) return;
-      lastLyricsSyncAt = nowPerf;
-      const rawTime = audioEngine.currentTime || 0;
-      const lineTime = rawTime + 0.06;
-      const lineIndex = findLyricIndexBinary(currentParsedLyrics, lineTime);
+    const LYRICS_RENDER_LEAD_S = 0.06;
+
+    function startLyricsSyncLoop() {
+      if (lyricsSyncFrame !== null || !currentParsedLyrics.length || !isImmersiveKaraokeOpen()
+        || document.hidden || !nativeWindowVisible || audioEngine.paused || audioEngine.ended) return;
+      lyricsSyncFrame = requestAnimationFrame(() => {
+        lyricsSyncFrame = null;
+        updateLyricsSync();
+        startLyricsSyncLoop();
+      });
+    }
+
+    function refreshLyricsSync() {
+      updateLyricsSync();
+      startLyricsSyncLoop();
+    }
+
+    function updateLyricsSync() {
+      if (!currentParsedLyrics.length || document.hidden || !nativeWindowVisible || !isImmersiveKaraokeOpen()) return;
+      const playing = !audioEngine.paused && !audioEngine.ended && !audioEngine.seeking;
+      const rawTime = (audioEngine.currentTime || 0) + (playing ? LYRICS_RENDER_LEAD_S : 0);
+      const lineIndex = findLyricIndexBinary(currentParsedLyrics, rawTime);
       const lines = cachedLyricLineEls.length ? cachedLyricLineEls : Array.from(document.querySelectorAll('.synced-lyric-line'));
       if (!lines.length) return;
       const prevIndex = activeLyricIndex;
@@ -29476,11 +29469,7 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
       const words = activeLine?.words;
       let wordIndex = -1;
       const lineFinished = Boolean(words && activeLine.wordEnd != null && rawTime >= activeLine.wordEnd);
-      if (words && !lineFinished) {
-        for (let index = 0; index < words.length && rawTime >= words[index].time; index++) {
-          wordIndex = index;
-        }
-      }
+      if (words && !lineFinished) wordIndex = findLyricIndexBinary(words, rawTime);
       const wordStateKey = lineFinished ? -2 : wordIndex;
       if (lineChanged || wordStateKey !== activeLyricWordIndex) {
         const lineWords = lines[lineIndex]?.querySelectorAll('.lyric-word');
@@ -30211,8 +30200,11 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
         }
       });
     }
+    onPlaybackAudio('playing', refreshLyricsSync);
+    onPlaybackAudio('pause', updateLyricsSync);
+    document.addEventListener('visibilitychange', refreshLyricsSync);
     onPlaybackAudio('seeked', () => {
-      updateLyricsSync(true);
+      refreshLyricsSync();
       if (playerSessionTrack) saveSessionState(false);
     });
 
@@ -30333,7 +30325,14 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
       const { title, artist } = trackLyricsIdentity(track);
       const request = api.getLyrics(title, artist, getTrackDurationSec(track))
         .then(data => matchedOriginalLyrics(data, track))
-        .catch(() => null).finally(() => lyricsLookups.delete(key));
+        .catch(() => null).then(result => {
+          const clear = () => {
+            if (lyricsLookups.get(key) === request) lyricsLookups.delete(key);
+          };
+          if (result) clear();
+          else setTimeout(clear, 60000);
+          return result;
+        });
       lyricsLookups.set(key, request);
       return request;
     }
@@ -30370,16 +30369,52 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
     }
 
     function automaticKaraokeEnabled(track) {
-      return Boolean(appConfig && appConfig.whisper_auto_transcribe !== false && track.id);
+      return Boolean(appConfig && appConfig.whisper_auto_transcribe !== false && track?.id);
     }
 
-    function startAutomaticKaraoke(track, streamUrl = null, promptLyrics = null) {
-      if (!automaticKaraokeEnabled(track) || !isImmersiveKaraokeOpen() || localStorage.getItem('custom_lyrics_' + track.id)?.trim()) return;
-      const cached = readTrackLyricsCache(track);
-      if (cached && !cached.isAi && (cached.syncedLyrics || cached.instrumental)) return;
+    function startAutomaticKaraoke(track, cached = null, promptLyrics = null) {
+      if (!automaticKaraokeEnabled(track) || String(currentlyPlayingTrackId) !== String(track.id)
+        || localStorage.getItem('custom_lyrics_' + track.id)?.trim() || cached?.instrumental) return;
       const mode = appConfig.whisper_precise ? 'precise' : 'fast';
-      if (cached?.lyricsCompared === mode && (cached.whisperAttempted === mode || cached.isAi)) return;
-      return startWhisperTranscription(track, streamUrl, true, promptLyrics);
+      if (cached?.wordAlignmentAttempted === 'precise' || cached?.wordAlignmentAttempted === mode) return;
+      if (cached?.isAi && (cached.whisperPrecise || cached.whisperAttempted === mode)) return;
+      if (!cached?.isAi && parseLrc(cached?.syncedLyrics, false).some(line => line.words?.length)) return;
+      if (Date.now() - (whisperFailures.get(`${track.id}:${Boolean(appConfig.whisper_precise)}`) || 0) < 60000) return;
+      return startWhisperTranscription(track, null, true, promptLyrics);
+    }
+
+    function addAlignedWordTimings(original, recognized) {
+      const sourceLines = parseLrc(original, false);
+      const wordLines = parseLrc(recognized, false).filter(line => line.words?.length);
+      const normalize = value => value.toLowerCase().replace(/ё/g, 'е').match(/[\p{L}\p{N}]+/gu)?.join(' ');
+      const wordText = wordLines.map(line => normalize(line.text));
+      const stamp = time => {
+        const ms = Math.round(time * 1000);
+        const min = String(Math.floor(ms / 60000)).padStart(2, '0');
+        const sec = String(Math.floor(ms / 1000) % 60).padStart(2, '0');
+        return `${min}:${sec}.${String(ms % 1000).padStart(3, '0')}`;
+      };
+      let nextWordLine = 0;
+      let matched = false;
+      const result = sourceLines.map((line, index) => {
+        const prefix = `[${stamp(line.time)}]`;
+        const nextTime = sourceLines[index + 1]?.time ?? Infinity;
+        const text = normalize(line.text);
+        const match = wordLines.findIndex((candidate, candidateIndex) => {
+          if (candidateIndex < nextWordLine || !text || wordText[candidateIndex] !== text) return false;
+          const first = candidate.words[0].time;
+          const last = candidate.words.at(-1).time;
+          return Math.abs(first - line.time) <= 1 && last < nextTime;
+        });
+        if (match === -1) return prefix + line.text;
+        nextWordLine = match + 1;
+        matched = true;
+        const aligned = wordLines[match];
+        const words = aligned.words.map(word => `<${stamp(word.time)}>${word.text}`).join('');
+        const end = aligned.wordEnd == null ? '' : `<${stamp(Math.min(aligned.wordEnd, nextTime))}>`;
+        return prefix + aligned.prefix + words + end;
+      });
+      return matched ? result.join('\n') : original;
     }
 
     function whisperLyricLines(lrc) {
@@ -30394,7 +30429,7 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
 
     function usableCachedLyrics(lyrics) {
       if (!lyrics) return false;
-      if (!lyrics.isAi) return true;
+      if (!lyrics.isAi) return Boolean(lyrics.instrumental || lyrics.syncedLyrics?.trim() || lyrics.plainLyrics?.trim());
       if ((lyrics.whisperRevision || 0) < 5) return false;
       const text = whisperLyricLines(lyrics.syncedLyrics || lyrics.plainLyrics);
       if (!text) return false;
@@ -30534,7 +30569,7 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
           }
         }
         // Duration mismatch: don't risk out-of-sync sufler; render clean plain text
-        const plainFromLrc = lyricsData.syncedLyrics.replace(/\[\d{2}:\d{2}\.?\d*\]/g, '').trim();
+        const plainFromLrc = stripLyricWordTags(lyricsData.syncedLyrics).replace(/\[\d+:\d{2}(?:\.\d+)?\]/g, '').trim();
         if (plainFromLrc.length > 15) {
           currentParsedLyrics = [];
           renderPlainLyrics(plainFromLrc, lyricsContainer);
@@ -30556,117 +30591,35 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
 
 
 
-    async function fetchLyricsForTrack(track, isBackground = false) {
-
-
-
+    async function fetchLyricsForTrack(track) {
       if (!track) return;
 
-
-
       const currentFetchId = ++lyricsFetchCounter;
-
-
-
       const lyricsContainer = document.getElementById('immersive-lyrics-content');
-
-
-
       const syncBadge = document.getElementById('lyrics-synced-badge');
+      if (!lyricsContainer) return;
+      currentParsedLyrics = [];
+      cachedLyricLineEls = [];
+      syncBadge?.classList.add('hidden');
 
-
-
-      if (syncBadge) syncBadge.classList.add('hidden');
-
-
-
-
-
-
-
-      // 1. Check custom user lyrics in localStorage
-
-
-
-      const custom = localStorage.getItem('custom_lyrics_' + track.id);
-
-
-
-      if (custom && custom.trim().length > 0) {
-
-
-
-        if (!isBackground && lyricsContainer) {
-
-
-
-          if (currentFetchId !== lyricsFetchCounter) return;
-
-
-
-          currentParsedLyrics = parseLrc(custom);
-          if (currentParsedLyrics.length) {
-            renderSyncedLyrics(currentParsedLyrics, lyricsContainer);
-            syncBadge?.classList.remove('hidden');
-          } else {
-            renderPlainLyrics(custom, lyricsContainer);
-          }
-
-
-
-        }
-
-
-
-        return;
-
-
-
-      }
-
-
-
-
-
-
-
-      const cacheKey = `${track.id || ''}_${track.title || ''}_${track.artist || ''}`;
-      const mode = appConfig?.whisper_precise ? 'precise' : 'fast';
-
-      const maybeAutoAlignPlain = plainText => {
-        if (!isBackground && isImmersiveKaraokeOpen() && automaticKaraokeEnabled(track) && plainText && plainText.trim().length >= 20) {
-          startAutomaticKaraoke(track, null, plainText);
-        }
-      };
-
-      // 2. Instant In-Memory Cache (0 ms)
-      if (usableCachedLyrics(lyricsCache.get(cacheKey))) {
-        const cached = lyricsCache.get(cacheKey);
-        if (!isBackground && lyricsContainer && currentFetchId === lyricsFetchCounter) {
-          renderTrackLyrics(cached, track, lyricsContainer);
-          syncBadge?.classList.toggle('hidden', !currentParsedLyrics.length);
-        }
-        if (!cached.syncedLyrics && !cached.instrumental && cached.plainLyrics && cached.whisperAttempted !== mode) {
-          maybeAutoAlignPlain(cached.plainLyrics);
+      const custom = localStorage.getItem('custom_lyrics_' + track.id)?.trim();
+      if (custom) {
+        currentParsedLyrics = parseLrc(custom);
+        if (currentParsedLyrics.length) {
+          renderSyncedLyrics(currentParsedLyrics, lyricsContainer);
+          syncBadge?.classList.remove('hidden');
+        } else {
+          renderPlainLyrics(custom, lyricsContainer);
         }
         return;
       }
 
-      const stored = readTrackLyricsCache(track);
-      if (stored && (stored.syncedLyrics || stored.plainLyrics || stored.instrumental)) {
-        lyricsCache.set(cacheKey, stored);
-        if (!isBackground && lyricsContainer && currentFetchId === lyricsFetchCounter) {
-          renderTrackLyrics(stored, track, lyricsContainer);
-          syncBadge?.classList.toggle('hidden', !currentParsedLyrics.length);
-        }
-        if (!stored.syncedLyrics && !stored.instrumental && stored.plainLyrics && stored.whisperAttempted !== mode) {
-          maybeAutoAlignPlain(stored.plainLyrics);
-        }
-        return;
-      }
-
-      // If not background, show snappy spinner
-      if (!isBackground && lyricsContainer) {
+      const isCurrent = () => currentFetchId === lyricsFetchCounter
+        && String(currentlyPlayingTrackId) === String(track.id)
+        && !localStorage.getItem('custom_lyrics_' + track.id)?.trim();
+      const cacheKey = trackLyricsKey(track);
+      let lyricsData = readTrackLyricsCache(track);
+      if (!lyricsData) {
         lyricsContainer.innerHTML = `
           <div class="flex items-center justify-center py-24 select-none">
             <div class="flex items-center gap-3 text-neutral-400">
@@ -30675,45 +30628,27 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
             </div>
           </div>
         `;
-      }
-
-      let lyricsData = null;
-
-      // Tier 0: Direct Rust backend proxy (Parallel LRCLIB + QQ Music + Genius fallback)
-      try {
-        const rustRes = await requestTrackLyrics(track);
-        if (rustRes && (rustRes.syncedLyrics || rustRes.plainLyrics || rustRes.instrumental)) {
-          lyricsData = rustRes;
+        const found = await requestTrackLyrics(track);
+        lyricsData = readTrackLyricsCache(track) || found;
+        if (lyricsData === found && found) {
+          lyricsCache.set(cacheKey, found);
+          storeTrackLyrics(track, found);
         }
-      } catch (err) {
-        console.warn('Rust getLyrics:', err);
       }
+      if (!isCurrent()) return;
 
-      const recognized = lyricsCache.get(cacheKey);
-      if (recognized?.whisperAttempted && usableCachedLyrics(recognized)) lyricsData = recognized;
       if (lyricsData) {
         lyricsCache.set(cacheKey, lyricsData);
-        storeTrackLyrics(track, lyricsData);
-        if (!isBackground && lyricsContainer && currentFetchId === lyricsFetchCounter) {
-          renderTrackLyrics(lyricsData, track, lyricsContainer);
-          syncBadge?.classList.toggle('hidden', !currentParsedLyrics.length);
-        }
-        if (!lyricsData.syncedLyrics && !lyricsData.instrumental && lyricsData.plainLyrics) {
-          maybeAutoAlignPlain(lyricsData.plainLyrics);
-        }
+        renderTrackLyrics(lyricsData, track, lyricsContainer);
+        syncBadge?.classList.toggle('hidden', !currentParsedLyrics.length);
+        startAutomaticKaraoke(track, lyricsData, lyricsData.plainLyrics);
         return;
       }
 
-      if (isBackground) return;
-      if (currentFetchId !== lyricsFetchCounter) return;
-      if (!lyricsContainer) return;
-
-      // If no database match, check if track.description looks like lyrics
       const descLyrics = extractTrackDescriptionLyrics(track);
       if (descLyrics) {
-        currentParsedLyrics = [];
         renderPlainLyrics(descLyrics, lyricsContainer, true);
-        maybeAutoAlignPlain(descLyrics);
+        startAutomaticKaraoke(track, null, descLyrics);
         return;
       }
 
@@ -30727,7 +30662,7 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
           ? 'Whisper обрабатывает аудио…'
           : 'Трек ждёт своей очереди на распознавание…';
         recognitionError = await pendingRecognition;
-        if (currentFetchId !== lyricsFetchCounter || localStorage.getItem('custom_lyrics_' + track.id)?.trim()) return;
+        if (!isCurrent()) return;
         const result = readTrackLyricsCache(track);
         if (result) {
           renderTrackLyrics(result, track, lyricsContainer);
@@ -30828,6 +30763,8 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
 
 
         lyricsCache.delete(cacheKey);
+        lyricsLookups.delete(cacheKey);
+        for (const precise of [false, true]) whisperFailures.delete(`${track.id}:${precise}`);
 
 
 
@@ -30850,10 +30787,17 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
     }
 
     const activeWhisperJobs = new Map();
+    const whisperFailures = new Map();
     let runningWhisperTrack = null;
     let queuedWhisperJob = null;
 
     function runQueuedWhisperJob(job) {
+      if (job.automatic && (String(currentlyPlayingTrackId) !== String(job.track.id)
+        || !automaticKaraokeEnabled(job.track) || localStorage.getItem('custom_lyrics_' + job.track.id)?.trim())) {
+        activeWhisperJobs.delete(job.key);
+        job.resolve(null);
+        return;
+      }
       runningWhisperTrack = String(job.track.id);
       const status = document.querySelector('[data-whisper-wait]');
       if (status?.dataset.whisperTrack === runningWhisperTrack) {
@@ -30876,6 +30820,7 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
       const jobKey = `${track.id}:${precise}`;
       const pending = activeWhisperJobs.get(jobKey);
       if (pending) return pending;
+      if (automatic && queuedWhisperJob && !queuedWhisperJob.automatic) return;
       let resolve;
       const promise = new Promise(done => { resolve = done; });
       const job = { key: jobKey, track, streamUrl: explicitStreamUrl, automatic, precise, promptLyrics, resolve };
@@ -30895,6 +30840,7 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
     async function runWhisperTranscription(track, explicitStreamUrl, automatic, precise, promptLyrics = null) {
       const requestFetchId = lyricsFetchCounter;
       const targetTrackId = String(track.id);
+      const jobKey = `${track.id}:${precise}`;
       const showStatus = !automatic || String(currentlyPlayingTrackId) === targetTrackId;
       const statusLine = showStatus ? document.getElementById('whisper-status-line') : null;
       const btn = showStatus ? document.getElementById('btn-whisper-transcribe') : null;
@@ -30928,7 +30874,8 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
         const cachedOriginal = matchedOriginalLyrics(readTrackLyricsCache(track), track);
         const original = cachedOriginal || await requestTrackLyrics(track).then(data => matchedOriginalLyrics(data, track)).catch(() => null);
 
-        if (original && (original.syncedLyrics || original.instrumental)) {
+        const sourceLines = parseLrc(original?.syncedLyrics, false);
+        if (original?.instrumental || sourceLines.some(line => line.words?.length)) {
           if (localStorage.getItem('custom_lyrics_' + track.id)?.trim()) return;
           const mode = precise ? 'precise' : 'fast';
           const result = { ...original, whisperAttempted: mode, lyricsCompared: mode };
@@ -30943,7 +30890,8 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
           return;
         }
 
-        const alignPrompt = (promptLyrics && String(promptLyrics).trim())
+        const alignPrompt = sourceLines.map(line => line.text).join('\n')
+          || (promptLyrics && String(promptLyrics).trim())
           || original?.plainLyrics?.trim()
           || extractTrackDescriptionLyrics(track)
           || null;
@@ -30962,8 +30910,18 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
           recognitionError = err;
         }
 
-        const selected = recognized || original;
+        let selected = recognized || original;
+        if (original && sourceLines.length) {
+          if (!recognized) throw recognitionError;
+          selected = {
+            ...original,
+            syncedLyrics: addAlignedWordTimings(original.syncedLyrics, recognized.syncedLyrics),
+            wordAlignmentAttempted: precise ? 'precise' : 'fast',
+          };
+        }
         if (!selected) throw (recognitionError || new Error('Текст не распознан'));
+        if (recognitionError) whisperFailures.set(jobKey, Date.now());
+        else whisperFailures.delete(jobKey);
         if (!usableCachedLyrics(selected)) return;
         if (localStorage.getItem('custom_lyrics_' + track.id)?.trim()) return;
         const mode = precise ? 'precise' : 'fast';
@@ -30983,6 +30941,7 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
           else if (recognitionError) notify(`Не удалось синхронизировать: ${recognitionError.message || recognitionError}`, '⚠️');
         }
       } catch (err) {
+        whisperFailures.set(jobKey, Date.now());
         console.error('Whisper transcribe error:', err);
         const msg = err && err.message ? err.message : String(err || '');
         if (!automatic) notify(`Whisper: ${msg}`, '❌');
@@ -31041,7 +31000,7 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
             isUserScrollingLyrics = false;
             audioEngine.currentTime = line.time;
             if (!isPlaying) togglePlay();
-            updateLyricsSync(true);
+            updateLyricsSync();
           }
         });
         lineEls.push(element);
@@ -31051,7 +31010,7 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
       cachedLyricLineEls = lineEls;
       activeLyricIndex = -1;
       activeLyricWordIndex = -1;
-      updateLyricsSync(true);
+      refreshLyricsSync();
     }
 
 

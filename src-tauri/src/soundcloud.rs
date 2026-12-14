@@ -6252,8 +6252,13 @@ pub async fn login_account(&self, identifier: String, token: Option<String>) -> 
             Self::fetch_qq_lyrics(&http_q, &q_title, &q_artist, dur_val).await
         };
 
-        // Run LRCLIB, QQ Music, and Genius concurrently!
-        let (lrclib_res, qq_res, genius_res) = tokio::join!(lrclib_task, qq_task, genius_task);
+        // Start all sources together, but don't wait for fallbacks when LRCLIB has synced lyrics.
+        let fallback = async { tokio::join!(qq_task, genius_task) };
+        tokio::pin!(lrclib_task, fallback);
+        let (lrclib_res, completed_fallback) = tokio::select! {
+            lrc = lrclib_task.as_mut() => (lrc, None),
+            other = fallback.as_mut() => (lrclib_task.await, Some(other)),
+        };
 
         // 1. If LRCLIB found synced lyrics, prioritize it!
         if let Some(ref lrc_data) = lrclib_res {
@@ -6261,6 +6266,11 @@ pub async fn login_account(&self, identifier: String, token: Option<String>) -> 
                 return Ok(lrc_data.clone());
             }
         }
+
+        let (qq_res, genius_res) = match completed_fallback {
+            Some(results) => results,
+            None => fallback.await,
+        };
 
         // 2. If QQ Music found synced lyrics, prioritize it!
         if let Some(ref qq_data) = qq_res {
