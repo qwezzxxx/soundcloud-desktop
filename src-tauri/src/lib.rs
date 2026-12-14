@@ -4,7 +4,6 @@ mod discord;
 #[cfg(target_os = "linux")]
 mod mpris;
 mod soundcloud;
-mod offline;
 mod multi_providers;
 #[cfg(windows)]
 mod mini_player;
@@ -884,7 +883,6 @@ pub fn run() {
         .manage(MainVisibilityState::default())
         .manage(startup_shown.clone())
         .manage(state)
-        .manage(offline::Downloads::default())
         .setup(move |app| {
             #[cfg(all(windows, target_arch = "x86_64"))]
             updater::start(app.handle())?;
@@ -997,8 +995,6 @@ pub fn run() {
             sync_likes,
             push_local_likes,
             get_stream_url,
-            offline::list_offline_tracks,
-            offline::download_offline_track,
             toggle_like,
             search_tracks,
             search_artists,

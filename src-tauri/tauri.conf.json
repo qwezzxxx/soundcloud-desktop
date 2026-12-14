@@ -31,11 +31,7 @@
       }
     ],
     "security": {
-      "csp": null,
-      "assetProtocol": {
-        "enable": true,
-        "scope": ["$APPDATA/offline-library/*/audio.mp3"]
-      }
+      "csp": null
     }
   },
   "plugins": {
