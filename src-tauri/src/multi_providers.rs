@@ -24,8 +24,8 @@ impl MultiProviders {
             .json(&payload)
             .send()
             .await {
-                Ok(r) => r,
-                Err(_) => return Vec::new(),
+                Ok(r) if r.status().is_success() => r,
+                _ => return Vec::new(),
             };
 
         let data: Value = match res.json().await {
@@ -203,8 +203,8 @@ impl MultiProviders {
             .header("Accept", "application/json")
             .send()
             .await {
-                Ok(r) => r,
-                Err(_) => return Vec::new(),
+                Ok(r) if r.status().is_success() => r,
+                _ => return Vec::new(),
             };
 
         let data: Value = match res.json().await {
@@ -256,7 +256,12 @@ impl MultiProviders {
                     .unwrap_or("");
 
                 let cover = if !raw_cover.is_empty() {
-                    format!("https://{}", raw_cover.replace("%%", "400x400"))
+                    let sized = raw_cover.replace("%%", "400x400");
+                    if sized.starts_with("http://") || sized.starts_with("https://") {
+                        sized
+                    } else {
+                        format!("https://{}", sized.trim_start_matches('/'))
+                    }
                 } else {
                     "https://avatars.yandex.net/get-music-content/16154377/b193de05.a.15871459-7/400x400".to_string()
                 };
@@ -307,8 +312,8 @@ impl MultiProviders {
             .header("User-Agent", "Mozilla/5.0")
             .send()
             .await {
-                Ok(r) => r,
-                Err(_) => return Vec::new(),
+                Ok(r) if r.status().is_success() => r,
+                _ => return Vec::new(),
             };
 
         let data: Value = match res.json().await {
@@ -373,21 +378,28 @@ impl MultiProviders {
 
     pub async fn parse_spotify_link(http: &Client, url: &str) -> Vec<FormattedTrack> {
         let clean = url.trim();
-        let embed_url = if clean.contains("/embed/") {
-            clean.to_string()
-        } else if let Some(idx) = clean.find("open.spotify.com/") {
-            let path = &clean[idx + 17..];
-            format!("https://open.spotify.com/embed/{}", path)
-        } else {
-            clean.to_string()
+        let Ok(parsed) = reqwest::Url::parse(clean) else {
+            return Vec::new();
         };
+        if !matches!(parsed.scheme(), "http" | "https")
+            || !parsed.host_str().is_some_and(|h| h == "open.spotify.com" || h.ends_with(".spotify.com"))
+        {
+            return Vec::new();
+        }
+        let path = parsed.path().trim_start_matches('/');
+        let embed_path = if path.starts_with("embed/") {
+            path.to_string()
+        } else {
+            format!("embed/{}", path)
+        };
+        let embed_url = format!("https://open.spotify.com/{}", embed_path);
 
         let res = match http.get(&embed_url)
             .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
             .send()
             .await {
-                Ok(r) => r,
-                Err(_) => return Vec::new(),
+                Ok(r) if r.status().is_success() => r,
+                _ => return Vec::new(),
             };
 
         let html = match res.text().await {
@@ -476,8 +488,15 @@ impl MultiProviders {
             let secs = (duration_ms % 60000) / 1000;
             let duration = format!("{}:{:02}", mins, secs);
 
+            let track_id = parsed
+                .path_segments()
+                .and_then(|mut segs| segs.next_back())
+                .filter(|s| !s.is_empty() && s.len() <= 64)
+                .map(|s| format!("spotify:{}", s))
+                .unwrap_or_else(|| format!("{}-{}", artist, title));
+
             tracks.push(FormattedTrack {
-                id: Value::String(clean.to_string()),
+                id: Value::String(track_id),
                 title,
                 artist,
                 duration,
@@ -513,8 +532,10 @@ impl MultiProviders {
         let off = offset.unwrap_or(0);
 
         // 1. Direct link detection
-        if clean.contains("spotify.com/") {
-            return Self::parse_spotify_link(http, clean).await;
+        if let Ok(parsed) = reqwest::Url::parse(clean) {
+            if parsed.host_str().is_some_and(|h| h == "open.spotify.com" || h.ends_with(".spotify.com")) {
+                return Self::parse_spotify_link(http, clean).await;
+            }
         }
         if clean.starts_with("http://") || clean.starts_with("https://") || clean.starts_with("soundcloud.com") {
             let mut sc_tracks = sc.search_tracks_with_offset(clean, off).await.unwrap_or_default();

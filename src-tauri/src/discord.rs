@@ -21,22 +21,27 @@ pub struct DiscordPlayback {
     pub(crate) title: String,
     pub(crate) artist: String,
     pub(crate) cover: String,
-    permalink_url: Option<String>,
+    pub(crate) permalink_url: Option<String>,
     pub(crate) is_playing: bool,
-    is_buffering: bool,
-    position: f64,
+    pub(crate) is_buffering: bool,
+    pub(crate) position: f64,
     pub(crate) duration: f64,
-    rate: f64,
+    pub(crate) rate: f64,
 }
 
 impl DiscordPlayback {
     fn timestamps(&self, now: f64) -> Option<Value> {
-        if !self.is_playing || self.rate <= 0.0 {
+        if !self.is_playing
+            || !self.rate.is_finite()
+            || self.rate <= 0.0
+            || !self.position.is_finite()
+            || !now.is_finite()
+        {
             return None;
         }
         let start = (now - self.position.max(0.0) / self.rate).max(0.0);
         let mut timestamps = serde_json::json!({ "start": start.round() as u64 });
-        if self.duration > self.position {
+        if self.duration.is_finite() && self.duration > self.position {
             timestamps["end"] = serde_json::json!((now
                 + (self.duration - self.position) / self.rate)
                 .ceil() as u64);
@@ -82,7 +87,7 @@ impl DiscordManager {
         show_status: bool,
         client_id: String,
     ) {
-        let mut state = self.inner.lock().unwrap();
+        let mut state = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let cid = if client_id.trim().is_empty() {
             DISCORD_CLIENT_ID.to_string()
         } else {
@@ -168,7 +173,7 @@ impl DiscordManager {
         }
         let mut status = Vec::new();
         if paused {
-            let seconds = position.max(0.0) as u64;
+            let seconds = if position.is_finite() { position.max(0.0) as u64 } else { 0 };
             status.push(format!("На паузе · {}:{:02}", seconds / 60, seconds % 60));
         }
         if state.show_artist && !artist.trim().is_empty() {
@@ -219,13 +224,13 @@ impl DiscordManager {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs_f64();
-        let mut state = self.inner.lock().unwrap();
+        let mut state = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         state.last_playback = Some((playback, now));
         self.publish(&state);
     }
 
     pub fn clear_activity(&self) {
-        let mut state = self.inner.lock().unwrap();
+        let mut state = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         state.last_playback = None;
         self.publish(&state);
     }

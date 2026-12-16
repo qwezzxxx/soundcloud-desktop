@@ -39,6 +39,7 @@ const GST_MESSAGE_ELEMENT: c_uint = 32_768;
 
 const GST_PLAY_FLAG_AUDIO: c_uint = 0x0002;
 const GST_PLAY_FLAG_SOFT_VOLUME: c_uint = 0x0010;
+const GST_PLAY_FLAG_DOWNLOAD: c_uint = 0x0080;
 
 // Band configuration matching Web Audio EQ in ui/index.html:
 // 60Hz (lowshelf @ 80Hz), 250Hz (peak), 1kHz (peak), 4kHz (peak), 12kHz (highshelf @ 10kHz)
@@ -55,6 +56,13 @@ extern "C" {
     fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
 }
 
+#[repr(C)]
+struct GError {
+    domain: u32,
+    code: c_int,
+    message: *const c_char,
+}
+
 struct GstApi {
     gst_init: unsafe extern "C" fn(*mut c_int, *mut *mut *mut c_char),
     gst_element_factory_make: unsafe extern "C" fn(*const c_char, *const c_char) -> *mut c_void,
@@ -69,6 +77,8 @@ struct GstApi {
     gst_element_get_bus: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
     gst_bus_pop_filtered: unsafe extern "C" fn(*mut c_void, c_uint) -> *mut c_void,
     gst_message_get_structure: unsafe extern "C" fn(*mut c_void) -> *const c_void,
+    gst_message_parse_error:
+        unsafe extern "C" fn(*mut c_void, *mut *mut GError, *mut *mut c_char),
     gst_structure_has_name: unsafe extern "C" fn(*const c_void, *const c_char) -> c_int,
     gst_structure_get_value: unsafe extern "C" fn(*const c_void, *const c_char) -> *const c_void,
     gst_structure_get_uint64: unsafe extern "C" fn(*const c_void, *const c_char, *mut u64) -> c_int,
@@ -79,6 +89,7 @@ struct GstApi {
     g_object_set: unsafe extern "C" fn(*mut c_void, *const c_char, ...),
     g_value_get_float: unsafe extern "C" fn(*const c_void) -> f32,
     g_error_free: unsafe extern "C" fn(*mut c_void),
+    g_free: unsafe extern "C" fn(*mut c_void),
 }
 
 unsafe impl Send for GstApi {}
@@ -122,6 +133,7 @@ fn gst_api() -> Result<&'static GstApi, String> {
             gst_element_get_bus: load_sym(gst_lib, b"gst_element_get_bus\0")?,
             gst_bus_pop_filtered: load_sym(gst_lib, b"gst_bus_pop_filtered\0")?,
             gst_message_get_structure: load_sym(gst_lib, b"gst_message_get_structure\0")?,
+            gst_message_parse_error: load_sym(gst_lib, b"gst_message_parse_error\0")?,
             gst_structure_has_name: load_sym(gst_lib, b"gst_structure_has_name\0")?,
             gst_structure_get_value: load_sym(gst_lib, b"gst_structure_get_value\0")?,
             gst_structure_get_uint64: load_sym(gst_lib, b"gst_structure_get_uint64\0")?,
@@ -132,6 +144,7 @@ fn gst_api() -> Result<&'static GstApi, String> {
             g_object_set: load_sym(gobj_lib, b"g_object_set\0")?,
             g_value_get_float: load_sym(gobj_lib, b"g_value_get_float\0")?,
             g_error_free: load_sym(glib_lib, b"g_error_free\0")?,
+            g_free: load_sym(glib_lib, b"g_free\0")?,
         };
         (api.gst_init)(ptr::null_mut(), ptr::null_mut());
         Ok(api)
@@ -340,10 +353,27 @@ impl GstSlot {
     fn set_src(&mut self, uri: &str) -> Result<(), String> {
         let api = gst_api()?;
         let c_uri = CString::new(uri).map_err(|_| "Invalid URI".to_string())?;
+        let mut flags = GST_PLAY_FLAG_AUDIO | GST_PLAY_FLAG_SOFT_VOLUME;
+        // Progressive MP4 needs a seekable buffer. Reset the flags when reusing the slot for HLS.
+        if tauri::Url::parse(uri).is_ok_and(|url| crate::auth_server::is_registered_stream_url(&url)) {
+            flags |= GST_PLAY_FLAG_DOWNLOAD;
+        }
         unsafe {
             (api.gst_element_set_state)(self.playbin, GST_STATE_NULL);
+            if !self.bus.is_null() {
+                let mask = GST_MESSAGE_EOS | GST_MESSAGE_ERROR | GST_MESSAGE_ELEMENT;
+                loop {
+                    let old = (api.gst_bus_pop_filtered)(self.bus, mask);
+                    if old.is_null() {
+                        break;
+                    }
+                    (api.gst_mini_object_unref)(old);
+                }
+            }
             (api.g_object_set)(
                 self.playbin,
+                b"flags\0".as_ptr() as *const c_char,
+                flags as c_int,
                 b"uri\0".as_ptr() as *const c_char,
                 c_uri.as_ptr(),
                 ptr::null::<c_char>(),
@@ -473,7 +503,21 @@ impl GstSlot {
                             b"GstMessageError\0".as_ptr() as *const c_char,
                         ) != 0
                         {
-                            self.error = Some("GStreamer playback error".to_string());
+                            let mut gerr: *mut GError = ptr::null_mut();
+                            let mut dbg: *mut c_char = ptr::null_mut();
+                            (api.gst_message_parse_error)(msg, &mut gerr, &mut dbg);
+                            let err_text = if !gerr.is_null() && !(*gerr).message.is_null() {
+                                CStr::from_ptr((*gerr).message).to_string_lossy().into_owned()
+                            } else {
+                                "GStreamer playback error".to_string()
+                            };
+                            if !gerr.is_null() {
+                                (api.g_error_free)(gerr as *mut c_void);
+                            }
+                            if !dbg.is_null() {
+                                (api.g_free)(dbg as *mut c_void);
+                            }
+                            self.error = Some(err_text);
                             self.paused = true;
                             (api.gst_element_set_state)(self.playbin, GST_STATE_NULL);
                         } else if (api.gst_structure_has_name)(
