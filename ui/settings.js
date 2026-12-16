@@ -2,13 +2,13 @@ const settingsView=(()=>{
 
 const $=id=>document.getElementById(id), root=$('tab-settings'), area=$('settings-cards'), cards=[...area.querySelectorAll(':scope > .card-glass')];
 area.firstElementChild.hidden=true;
-const paths={account:'M20 21a8 8 0 0 0-16 0 M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z',sound:'M4 10v4m4-8v12m4-15v18m4-14v10m4-7v4',discord:'M4 4h16v12H9l-5 4Z M8 9h8',look:'M4 6h16M4 12h16M4 18h16 M8 3v6m8 0v6m-6 0v6'};
+const paths={account:'M20 21a8 8 0 0 0-16 0 M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z',sound:'M4 10v4m4-8v12m4-15v18m4-14v10m4-7v4',downloads:'M12 3v12m-4-4 4 4 4-4M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4',discord:'M4 4h16v12H9l-5 4Z M8 9h8',look:'M4 6h16M4 12h16M4 18h16 M8 3v6m8 0v6m-6 0v6'};
 for(const button of root.querySelectorAll('nav button'))button.insertAdjacentHTML('afterbegin','<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="'+paths[button.dataset.group]+'"/></svg>');
 const tokenBlock=$('settings-token-input').parentElement.parentElement;
 const disclosure=document.createElement('details');
 const summary=document.createElement('summary');summary.textContent='Вход по токену';
 tokenBlock.replaceWith(disclosure);disclosure.append(summary,tokenBlock);tokenBlock.className='';
-const groups=['account','sound','discord','sound','look'];
+const groups=['account','sound','discord','sound','look','downloads'];
 function show(group){cards.forEach((card,i)=>card.hidden=groups[i]!==group);root.querySelectorAll('nav button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.group===group));$('settings-notice').textContent=''}
 root.querySelectorAll('nav button').forEach(b=>b.onclick=()=>show(b.dataset.group));show('account');
 const palettes={
@@ -163,11 +163,16 @@ function applyTheme(theme){
  const tokens={base,panel,ink,muted,surface,'outer-ink':ink,
   line:'color-mix(in srgb,var(--ink) 20%,transparent)'};
  const login=$('login-modal');
+ const artistAlbums=$('artist-albums-section');
+ const offline=$('tab-offline');
  for(const [name,value] of Object.entries(tokens)){
   root.style.setProperty('--'+name,value);
   login.style.setProperty('--'+name,value);
+  artistAlbums?.style.setProperty('--'+name,value);
+  offline.style.setProperty('--'+name,value);
  }
  login.style.colorScheme=light?'light':'dark';
+ offline.style.colorScheme=login.style.colorScheme;
  if(theme==='custom'){
   for(const [name,value] of Object.entries(tokens))document.documentElement.style.setProperty('--custom-'+name,value);
  }
@@ -201,5 +206,5 @@ if(/^#[0-9a-f]{6}$/i.test(storedAccent)){
  select('.accent-btn',selected);
  $('current-accent-label').textContent=storedAccent+(selected?' ('+selected.dataset.name+')':'');
 }
-return {applyTheme,updateCustomAccent,syncAccentMenu,palettes,renderRange,customIsLight:()=>contrast('#000000',palettes.custom[0])>=contrast('#ffffff',palettes.custom[0])};
+return {show,applyTheme,updateCustomAccent,syncAccentMenu,palettes,renderRange,customIsLight:()=>contrast('#000000',palettes.custom[0])>=contrast('#ffffff',palettes.custom[0])};
 })();

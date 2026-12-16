@@ -4,6 +4,7 @@ mod discord;
 #[cfg(target_os = "linux")]
 mod mpris;
 mod soundcloud;
+mod offline;
 mod multi_providers;
 #[cfg(windows)]
 mod mini_player;
@@ -121,6 +122,7 @@ async fn init_app(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<V
                 let _ = app_handle.emit("likes_updated", &fetched);
             }
             let _ = sc_clone.get_mixed_selections().await;
+            trim_rust_heap();
         });
     }
 
@@ -725,13 +727,408 @@ fn win_toggle_maximize(window: tauri::Window) -> Result<(), String> {
     }
 }
 
+#[cfg(target_os = "linux")]
+unsafe extern "C" {
+    fn mallopt(param: std::os::raw::c_int, value: std::os::raw::c_int) -> std::os::raw::c_int;
+    fn malloc_trim(pad: usize) -> std::os::raw::c_int;
+}
+
+#[cfg(target_os = "linux")]
+fn configure_webkit_low_memory() {}
+
+#[cfg(not(target_os = "linux"))]
+fn configure_webkit_low_memory() {}
+
+#[cfg(target_os = "linux")]
+fn trim_rust_heap() {
+    unsafe {
+        malloc_trim(0);
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn trim_rust_heap() {}
+
+#[cfg(target_os = "linux")]
+fn trim_process_memory() {
+    unsafe {
+        malloc_trim(0);
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn trim_process_memory() {}
+
+#[derive(Clone, Default, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BgPlaybackSnapshot {
+    pub queue: Vec<Value>,
+    pub current_index: usize,
+    pub active_slot: usize,
+    pub is_playing: bool,
+    pub is_repeat: bool,
+    pub is_shuffle: bool,
+}
+
+#[derive(Default)]
+pub struct BgPlaybackState {
+    pub queue: Vec<Value>,
+    pub current_index: usize,
+    pub active_slot: usize,
+    pub is_playing: bool,
+    pub is_repeat: bool,
+    pub is_shuffle: bool,
+    pub has_active_audio: bool,
+}
+
+#[derive(Default)]
+pub struct BgPlaybackController {
+    pub inner: tokio::sync::Mutex<BgPlaybackState>,
+    pub headless_active: AtomicBool,
+}
+
+#[tauri::command]
+async fn sync_bg_playback(
+    snapshot: BgPlaybackSnapshot,
+    bg: State<'_, Arc<BgPlaybackController>>,
+) -> Result<(), String> {
+    let mut guard = bg.inner.lock().await;
+    guard.queue = snapshot.queue;
+    guard.current_index = snapshot.current_index;
+    guard.active_slot = snapshot.active_slot.min(1);
+    guard.is_playing = snapshot.is_playing;
+    guard.is_repeat = snapshot.is_repeat;
+    guard.is_shuffle = snapshot.is_shuffle;
+    guard.has_active_audio = !guard.queue.is_empty();
+    Ok(())
+}
+
+#[tauri::command]
+async fn get_bg_playback_state(
+    bg: State<'_, Arc<BgPlaybackController>>,
+) -> Result<Value, String> {
+    let guard = bg.inner.lock().await;
+    let st = linux_audio::linux_audio_get_state(guard.active_slot).unwrap_or(linux_audio::LinuxAudioState {
+        position: 0.0,
+        duration: 0.0,
+        paused: true,
+        ended: false,
+        error: None,
+        spectrum: Vec::new(),
+    });
+    let track = guard.queue.get(guard.current_index).cloned();
+    let has_active = guard.has_active_audio && track.is_some() && (!st.paused || st.position > 0.0 || st.duration > 0.0);
+    Ok(serde_json::json!({
+        "hasActiveAudio": has_active,
+        "activeSlot": guard.active_slot,
+        "currentIndex": guard.current_index,
+        "track": track,
+        "queue": if has_active { guard.queue.clone() } else { Vec::new() },
+        "isPlaying": !st.paused && !st.ended,
+        "isRepeat": guard.is_repeat,
+        "isShuffle": guard.is_shuffle,
+        "position": st.position,
+        "duration": st.duration,
+        "paused": st.paused,
+        "ended": st.ended,
+    }))
+}
+
+#[cfg(target_os = "linux")]
+fn extract_stream_url_str(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.starts_with('{') {
+        if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
+            return v.get("url").and_then(|u| u.as_str()).map(|s| s.to_string());
+        }
+    }
+    Some(trimmed.to_string())
+}
+
+#[cfg(target_os = "linux")]
+async fn bg_advance_track(app: &tauri::AppHandle, delta: isize) {
+    use tauri::Manager;
+    let bg = app.state::<Arc<BgPlaybackController>>();
+    let app_state = app.state::<AppState>();
+
+    let (next_idx, track, slot) = {
+        let mut guard = bg.inner.lock().await;
+        if guard.queue.is_empty() {
+            return;
+        }
+        let len = guard.queue.len();
+        let next_idx = if delta == 0 {
+            guard.current_index.min(len - 1)
+        } else if guard.is_shuffle && delta > 0 && len > 1 {
+            let seed = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.subsec_nanos() as usize)
+                .unwrap_or(1);
+            (guard.current_index + 1 + (seed % (len - 1))) % len
+        } else if delta > 0 {
+            (guard.current_index + 1) % len
+        } else {
+            (guard.current_index + len - 1) % len
+        };
+        guard.current_index = next_idx;
+        let track = guard.queue[next_idx].clone();
+        (next_idx, track, guard.active_slot)
+    };
+
+    if let Ok(raw) = app_state.sc.resolve_stream_url(track.clone()).await {
+        if let Some(url) = extract_stream_url_str(&raw) {
+            if linux_audio::linux_audio_set_src(slot, url).is_ok() {
+                let _ = linux_audio::linux_audio_play(slot);
+                {
+                    let mut guard = bg.inner.lock().await;
+                    guard.is_playing = true;
+                    guard.has_active_audio = true;
+                }
+                let title = track.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let artist = track.get("artist").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let cover = track.get("cover").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let dur_ms = track.get("duration_ms").and_then(|v| v.as_u64()).unwrap_or(0);
+                let track_id = track.get("id").map(|v| v.to_string()).unwrap_or_default();
+
+                let dur_secs = (dur_ms as f64) / 1000.0;
+                if let Some(mpris) = app.try_state::<mpris::MprisManager>() {
+                    mpris.update(title.clone(), artist.clone(), cover.clone(), true, dur_secs);
+                }
+                app_state.discord.set_activity(discord::DiscordPlayback {
+                    title,
+                    artist,
+                    cover,
+                    permalink_url: track.get("permalink_url").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                    is_playing: true,
+                    is_buffering: false,
+                    position: 0.0,
+                    duration: dur_secs,
+                    rate: 1.0,
+                });
+
+                // Persist updated track to config.json session without blocking Tokio worker
+                let sc_clone = app_state.sc.clone();
+                let track_clone = track.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    let mut cfg = sc_clone.load_config();
+                    if let Some(sess) = cfg.session.as_mut().and_then(|v| v.as_object_mut()) {
+                        sess.insert("trackIndex".to_string(), Value::from(next_idx));
+                        if !track_id.is_empty() {
+                            sess.insert("trackId".to_string(), Value::String(track_id.trim_matches('"').to_string()));
+                        }
+                        sess.insert("track".to_string(), track_clone);
+                        sess.insert("currentTime".to_string(), Value::from(0.0));
+                        let now_ms = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_millis() as u64)
+                            .unwrap_or(0);
+                        sess.insert("savedAt".to_string(), Value::from(now_ms));
+                        let _ = sc_clone.save_config(&cfg);
+                    }
+                }).await;
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn handle_headless_mpris(app: &tauri::AppHandle, cmd: &str) {
+    use tauri::Manager;
+    let app = app.clone();
+    let cmd = cmd.to_string();
+    tauri::async_runtime::spawn(async move {
+        let bg = app.state::<Arc<BgPlaybackController>>();
+        let (slot, track) = {
+            let guard = bg.inner.lock().await;
+            (guard.active_slot, guard.queue.get(guard.current_index).cloned())
+        };
+        match cmd.as_str() {
+            "next" => bg_advance_track(&app, 1).await,
+            "prev" => bg_advance_track(&app, -1).await,
+            "play" => {
+                let _ = linux_audio::linux_audio_play(slot);
+                let mut guard = bg.inner.lock().await;
+                guard.is_playing = true;
+                if let Some(t) = track {
+                    let title = t.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let artist = t.get("artist").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let cover = t.get("cover").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let dur_ms = t.get("duration_ms").and_then(|v| v.as_u64()).unwrap_or(0);
+                    if let Some(mpris) = app.try_state::<mpris::MprisManager>() {
+                        mpris.update(title, artist, cover, true, (dur_ms as f64) / 1000.0);
+                    }
+                }
+            }
+            "pause" => {
+                let _ = linux_audio::linux_audio_pause(slot);
+                let mut guard = bg.inner.lock().await;
+                guard.is_playing = false;
+                if let Some(t) = track {
+                    let title = t.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let artist = t.get("artist").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let cover = t.get("cover").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let dur_ms = t.get("duration_ms").and_then(|v| v.as_u64()).unwrap_or(0);
+                    if let Some(mpris) = app.try_state::<mpris::MprisManager>() {
+                        mpris.update(title, artist, cover, false, (dur_ms as f64) / 1000.0);
+                    }
+                }
+            }
+            "play_pause" => {
+                let st = linux_audio::linux_audio_get_state(slot).ok();
+                let currently_paused = st.as_ref().map(|s| s.paused).unwrap_or(true);
+                if currently_paused {
+                    let _ = linux_audio::linux_audio_play(slot);
+                } else {
+                    let _ = linux_audio::linux_audio_pause(slot);
+                }
+                let now_playing = currently_paused;
+                let mut guard = bg.inner.lock().await;
+                guard.is_playing = now_playing;
+                if let Some(t) = track {
+                    let title = t.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let artist = t.get("artist").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let cover = t.get("cover").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let dur_ms = t.get("duration_ms").and_then(|v| v.as_u64()).unwrap_or(0);
+                    if let Some(mpris) = app.try_state::<mpris::MprisManager>() {
+                        mpris.update(title, artist, cover, now_playing, (dur_ms as f64) / 1000.0);
+                    }
+                }
+            }
+            _ => {}
+        }
+    });
+}
+
+#[cfg(target_os = "linux")]
+fn start_headless_watcher(app: tauri::AppHandle) {
+    use tauri::Manager;
+    let bg = app.state::<Arc<BgPlaybackController>>();
+    if bg.headless_active.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        let mut ticks = 0u32;
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            let bg = app.state::<Arc<BgPlaybackController>>();
+            if !bg.headless_active.load(Ordering::Acquire) || app.get_webview_window("main").is_some() {
+                bg.headless_active.store(false, Ordering::Release);
+                break;
+            }
+            let (slot, has_audio, is_repeat) = {
+                let guard = bg.inner.lock().await;
+                (guard.active_slot, guard.has_active_audio, guard.is_repeat)
+            };
+            if !has_audio {
+                continue;
+            }
+            if let Ok(st) = linux_audio::linux_audio_get_state(slot) {
+                if st.ended {
+                    if is_repeat {
+                        let _ = linux_audio::linux_audio_seek(slot, 0.0);
+                        let _ = linux_audio::linux_audio_play(slot);
+                    } else {
+                        bg_advance_track(&app, 1).await;
+                    }
+                    ticks = 0;
+                    continue;
+                }
+                ticks += 1;
+                if !st.paused && ticks >= 10 {
+                    ticks = 0;
+                    let sc_clone = app.state::<AppState>().sc.clone();
+                    let pos = st.position;
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let mut cfg = sc_clone.load_config();
+                        if let Some(sess) = cfg.session.as_mut().and_then(|v| v.as_object_mut()) {
+                            sess.insert("currentTime".to_string(), Value::from(pos));
+                            let now_ms = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map(|d| d.as_millis() as u64)
+                                .unwrap_or(0);
+                            sess.insert("savedAt".to_string(), Value::from(now_ms));
+                            let _ = sc_clone.save_config(&cfg);
+                        }
+                    }).await;
+                }
+            }
+        }
+    });
+}
+
+pub(crate) fn recreate_or_show_main_window(app: &tauri::AppHandle) {
+    use tauri::Manager;
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.set_skip_taskbar(false);
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+        emit_main_visibility(&w, true);
+        return;
+    }
+    let app_handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(w) = app_handle.get_webview_window("main") {
+            let _ = w.set_skip_taskbar(false);
+            let _ = w.show();
+            let _ = w.unminimize();
+            let _ = w.set_focus();
+            emit_main_visibility(&w, true);
+            return;
+        }
+        let bg = app_handle.state::<Arc<BgPlaybackController>>();
+        bg.headless_active.store(false, Ordering::Release);
+        let startup_shown = app_handle.state::<Arc<AtomicBool>>();
+        startup_shown.store(false, Ordering::Release);
+        if let Some(win_cfg) = app_handle.config().app.windows.first().cloned() {
+            if let Ok(w) = tauri::WebviewWindowBuilder::from_config(&app_handle, &win_cfg).and_then(|b| b.build()) {
+                let app_state = app_handle.state::<AppState>();
+                let cfg = app_state.sc.load_config();
+                let bg_color = theme_bg_color(cfg.theme.as_deref());
+                let _ = w.set_background_color(Some(bg_color));
+                if let Some(icon) = app_handle.default_window_icon() {
+                    let _ = w.set_icon(icon.clone());
+                }
+                let _ = w.set_skip_taskbar(false);
+                // Window stays hidden until frontend calls win_show after restoring session & active track
+                let app_for_fallback = app_handle.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(10));
+                    let shown = app_for_fallback.state::<Arc<AtomicBool>>();
+                    if !shown.swap(true, Ordering::AcqRel) {
+                        if let Some(win) = app_for_fallback.get_webview_window("main") {
+                            let _ = win.show();
+                        }
+                    }
+                });
+            }
+        }
+    });
+}
+
 #[tauri::command]
 fn win_close(window: tauri::Window) -> Result<(), String> {
-    // Background mode: hide window to tray / background so music continues playing
-    let _ = window.set_skip_taskbar(true);
-    window.hide().map_err(|e| e.to_string())?;
-    emit_main_visibility(&window, false);
-    Ok(())
+    #[cfg(target_os = "linux")]
+    {
+        use tauri::Manager;
+        let app = window.app_handle().clone();
+        start_headless_watcher(app);
+        window.destroy().map_err(|e| e.to_string())?;
+        trim_process_memory();
+        Ok(())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        // Background mode: hide window to tray / background so music continues playing
+        let _ = window.set_skip_taskbar(true);
+        window.hide().map_err(|e| e.to_string())?;
+        emit_main_visibility(&window, false);
+        trim_process_memory();
+        Ok(())
+    }
 }
 
 #[tauri::command]
@@ -828,17 +1225,56 @@ fn resolve_config_path() -> PathBuf {
     onyx_dir.join("config.json")
 }
 
+fn theme_bg_color(theme: Option<&str>) -> tauri::utils::config::Color {
+    match theme.unwrap_or("wine") {
+        "light" => tauri::utils::config::Color(248, 250, 252, 255), // #f8fafc Clean Light
+        "oled" => tauri::utils::config::Color(0, 0, 0, 255),       // #000000 OLED
+        "cyan" => tauri::utils::config::Color(3, 4, 9, 255),       // #030409 Cyber Neon
+        "emerald" => tauri::utils::config::Color(6, 9, 8, 255),    // #060908 Emerald
+        "amethyst" => tauri::utils::config::Color(8, 6, 15, 255),  // #08060f Amethyst
+        "sunset" => tauri::utils::config::Color(10, 7, 10, 255),   // #0a070a Sunset
+        "midnight" => tauri::utils::config::Color(5, 7, 17, 255),  // #050711 Midnight
+        "flame" => tauri::utils::config::Color(9, 8, 12, 255),     // #09080c Flame
+        _ => tauri::utils::config::Color(8, 7, 13, 255),          // #08070d Wine
+    }
+}
+
+#[tauri::command]
+fn set_player_background(window: tauri::WebviewWindow, rgb: [u8; 3]) -> Result<(), String> {
+    let [red, green, blue] = rgb;
+    window
+        .set_background_color(Some(tauri::utils::config::Color(red, green, blue, 255)))
+        .map_err(|error| error.to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(target_os = "linux")]
-    if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
-        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+    {
+        if std::env::var_os("MALLOC_ARENA_MAX").is_none() {
+            std::env::set_var("MALLOC_ARENA_MAX", "2");
+        }
+        // Keep the legacy X11/AppImage workaround. Native Wayland needs DMA-BUF for proper rendering.
+        if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none()
+            && (std::env::var_os("WAYLAND_DISPLAY").is_none()
+                || std::env::var_os("APPIMAGE").is_some()
+                || std::env::var("GDK_BACKEND").as_deref() == Ok("x11"))
+        {
+            std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+        }
+        if std::env::var_os("JSC_useFTLJIT").is_none() {
+            std::env::set_var("JSC_useFTLJIT", "false");
+        }
+        unsafe {
+            // M_ARENA_MAX (-8): keep glibc arenas minimal across tokio/GStreamer/WebKit child processes.
+            mallopt(-8, 2);
+        }
     }
     #[cfg(target_os = "windows")]
     {
         let existing = std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGS").unwrap_or_default();
         if !existing.contains("--disable-background-timer-throttling") {
-            let bg_flags = "--disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --autoplay-policy=no-user-gesture-required";
+            let bg_flags = "--disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --autoplay-policy=no-user-gesture-required --js-flags=--optimize-for-size";
             let new_args = if existing.is_empty() {
                 bg_flags.to_string()
             } else {
@@ -853,36 +1289,20 @@ pub fn run() {
     let discord = DiscordManager::new();
 
     let cfg = sc.load_config();
-    let theme_name = cfg.theme.as_deref().unwrap_or("wine");
-    let bg_color = match theme_name {
-        "light" => tauri::utils::config::Color(248, 250, 252, 255), // #f8fafc Clean Light
-        "oled" => tauri::utils::config::Color(0, 0, 0, 255),       // #000000 OLED
-        "cyan" => tauri::utils::config::Color(3, 4, 9, 255),       // #030409 Cyber Neon
-        "emerald" => tauri::utils::config::Color(6, 9, 8, 255),    // #060908 Emerald
-        "amethyst" => tauri::utils::config::Color(8, 6, 15, 255),  // #08060f Amethyst
-        "sunset" => tauri::utils::config::Color(10, 7, 10, 255),   // #0a070a Sunset
-        "midnight" => tauri::utils::config::Color(5, 7, 17, 255),  // #050711 Midnight
-        "flame" => tauri::utils::config::Color(9, 8, 12, 255),     // #09080c Flame
-        _ => tauri::utils::config::Color(8, 7, 13, 255),          // #08070d Wine
-    };
+    let bg_color = theme_bg_color(cfg.theme.as_deref());
 
     let state = AppState { sc, discord };
     let startup_shown = Arc::new(AtomicBool::new(false));
 
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
-            use tauri::Manager;
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.set_skip_taskbar(false);
-                let _ = window.show();
-                let _ = window.unminimize();
-                let _ = window.set_focus();
-                emit_main_visibility(&window, true);
-            }
+            recreate_or_show_main_window(app);
         }))
         .manage(MainVisibilityState::default())
         .manage(startup_shown.clone())
+        .manage(Arc::new(BgPlaybackController::default()))
         .manage(state)
+        .manage(offline::Downloads::default())
         .setup(move |app| {
             #[cfg(all(windows, target_arch = "x86_64"))]
             updater::start(app.handle())?;
@@ -891,6 +1311,7 @@ pub fn run() {
             #[cfg(target_os = "linux")]
             app.manage(mpris::MprisManager::start(app.handle().clone()));
             auth_server::start_auth_server(app.state::<AppState>().sc.clone(), app.handle().clone());
+            configure_webkit_low_memory();
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.set_background_color(Some(bg_color));
                 if let Some(icon) = app.default_window_icon() {
@@ -926,13 +1347,7 @@ pub fn run() {
                                 app.exit(0);
                             }
                             "show" => {
-                                if let Some(w) = app.get_webview_window("main") {
-                                    let _ = w.set_skip_taskbar(false);
-                                    let _ = w.show();
-                                    let _ = w.unminimize();
-                                    let _ = w.set_focus();
-                                    emit_main_visibility(&w, true);
-                                }
+                                recreate_or_show_main_window(app);
                             }
                             _ => {}
                         }
@@ -958,23 +1373,25 @@ pub fn run() {
                             if let Some(w) = app.get_webview_window("main") {
                                 if let Ok(is_visible) = w.is_visible() {
                                     if is_visible {
-                                        let _ = w.set_skip_taskbar(true);
-                                        let _ = w.hide();
-                                        emit_main_visibility(&w, false);
+                                        #[cfg(target_os = "linux")]
+                                        {
+                                            start_headless_watcher(app.clone());
+                                            let _ = w.destroy();
+                                        }
+                                        #[cfg(not(target_os = "linux"))]
+                                        {
+                                            let _ = w.set_skip_taskbar(true);
+                                            let _ = w.hide();
+                                            emit_main_visibility(&w, false);
+                                        }
                                     } else {
-                                        let _ = w.set_skip_taskbar(false);
-                                        let _ = w.show();
-                                        let _ = w.unminimize();
-                                        let _ = w.set_focus();
-                                        emit_main_visibility(&w, true);
+                                        recreate_or_show_main_window(&app);
                                     }
                                 } else {
-                                    let _ = w.set_skip_taskbar(false);
-                                    let _ = w.show();
-                                    let _ = w.unminimize();
-                                    let _ = w.set_focus();
-                                    emit_main_visibility(&w, true);
+                                    recreate_or_show_main_window(&app);
                                 }
+                            } else {
+                                recreate_or_show_main_window(&app);
                             }
                         });
                     })
@@ -990,11 +1407,14 @@ pub fn run() {
             get_local_likes,
             get_config,
             save_config,
+            set_player_background,
             get_profile,
             get_likes,
             sync_likes,
             push_local_likes,
             get_stream_url,
+            offline::list_offline_tracks,
+            offline::download_offline_track,
             toggle_like,
             search_tracks,
             search_artists,
@@ -1030,6 +1450,8 @@ pub fn run() {
             win_close,
             win_exit,
             win_show,
+            sync_bg_playback,
+            get_bg_playback_state,
             log_debug,
             get_lyrics,
             transcribe_track,
@@ -1048,10 +1470,20 @@ pub fn run() {
                 // Only the main player window minimizes to tray; auxiliary windows
                 // (e.g. the SoundCloud sign-in window) must be able to close normally.
                 if window.label() == "main" {
-                    api.prevent_close();
-                    let _ = window.set_skip_taskbar(true);
-                    let _ = window.hide();
-                    emit_main_visibility(window, false);
+                    #[cfg(target_os = "linux")]
+                    {
+                        let _ = api;
+                        start_headless_watcher(window.app_handle().clone());
+                        trim_process_memory();
+                    }
+                    #[cfg(not(target_os = "linux"))]
+                    {
+                        api.prevent_close();
+                        let _ = window.set_skip_taskbar(true);
+                        let _ = window.hide();
+                        emit_main_visibility(window, false);
+                        trim_process_memory();
+                    }
                 }
             }
         })

@@ -1675,7 +1675,7 @@
       const data = await fetcher();
       if (Array.isArray(data) && data.length > 0) {
         store.set(k, { data, at: Date.now() });
-        if (store.size > 160) {
+        if (store.size > 40) {
           const oldestKey = store.keys().next().value;
           store.delete(oldestKey);
         }
@@ -1709,6 +1709,19 @@
           favoriteArtists: Array.from(recentFavoriteArtists),
           hopIds: Array.from(recentHopIds)
         };
+      },
+      pruneExpired() {
+        const now = Date.now();
+        for (const store of [related, artistTracks]) {
+          for (const [k, v] of store.entries()) {
+            if (!v || now - v.at >= ttlMs) store.delete(k);
+          }
+          while (store.size > 20) {
+            const oldestKey = store.keys().next().value;
+            if (oldestKey === undefined) break;
+            store.delete(oldestKey);
+          }
+        }
       },
       rememberSeeds(seeds) {
         for (const s of seeds || []) {

@@ -65,6 +65,20 @@ strong { font-size: 14px; line-height: 17px; font-weight: 650 }
   color: var(--secondary);
 }
 #duration { text-align: right }
+.seek-control { position: relative; min-width: 0 }
+#seek { display: block; background-size: 100% 3px; touch-action: none }
+#seek:focus-visible { outline: 1px solid var(--fill, #e0e3ec); outline-offset: 2px }
+#seek-preview {
+  position: absolute;
+  left: clamp(16px, var(--progress, 0%), calc(100% - 16px));
+  bottom: 100%;
+  transform: translateX(-50%);
+  border-radius: 5px;
+  padding: 3px 5px;
+  background: #17171d;
+  color: #fff;
+  pointer-events: none;
+}
 input {
   appearance: none;
   width: 100%;
@@ -90,9 +104,12 @@ button {
   background: transparent;
   color: #c6c9d1;
   cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, transform 140ms ease;
 }
 button:disabled { opacity: .4; cursor: default }
 button:where(:enabled):hover { background: #ffffff15; color: white }
+button:where(:enabled):active { transform: scale(.93) }
+@media (prefers-reduced-motion: reduce) { button { transition: none } }
 .toggle { width: 32px; height: 32px; border-radius: 50%; background: #eceef3; color: #23262e }
 .toggle:where(:enabled):hover { background: #fff; color: #23262e }
 .toggle:where(:enabled):active { background: #cdd2de; color: #23262e }
@@ -123,7 +140,14 @@ svg { width: 14px; height: 14px; fill: currentColor }
     <div class="cover" aria-hidden="true"><img id="cover" alt="" hidden></div>
     <div class="content">
       <div class="title"><strong id="song">Нет трека</strong><span class="artist" id="artist"></span></div>
-      <div class="timeline"><span id="elapsed">0:00</span><input id="seek" type="range" min="0" max="0" value="0" disabled aria-label="Перемотка"><span id="duration">0:00</span></div>
+      <div class="timeline">
+        <span id="elapsed">0:00</span>
+        <div class="seek-control">
+          <input id="seek" type="range" min="0" max="0" value="0" step="0.1" disabled aria-label="Перемотка">
+          <span id="seek-preview" aria-hidden="true" hidden></span>
+        </div>
+        <span id="duration">0:00</span>
+      </div>
       <div class="toolbar">
         <div class="controls">
           <button id="prev" disabled aria-label="Предыдущий трек"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3h2v10H2zm3 5 9-5v10z"/></svg></button>
@@ -153,6 +177,7 @@ svg { width: 14px; height: 14px; fill: currentColor }
 const events = window.__TAURI__.event;
 const byId = id => document.getElementById(id);
 const seek = byId('seek');
+const seekPreview = byId('seek-preview');
 const cover = byId('cover');
 const toggle = byId('toggle');
 const prev = byId('prev');
@@ -164,6 +189,9 @@ let scrubbing = false;
 let seekTrackId = null;
 let adjustingVolume = false;
 let refreshTimer;
+let progressFrame = null;
+let playbackSample = null;
+const progressMotion = matchMedia('(prefers-reduced-motion: reduce)');
 
 function send(action, details = {}) {
   return events.emitTo('main', 'mini-player-control', { action, ...details }).catch(console.warn);
@@ -175,8 +203,32 @@ function time(seconds) {
 }
 
 function updateProgress(value) {
-  byId('elapsed').textContent = time(value);
-  seek.style.setProperty('--progress', (Number(seek.max) > 0 ? value / seek.max * 100 : 0) + '%');
+  const label = time(value);
+  const elapsed = byId('elapsed');
+  if (elapsed.textContent !== label) {
+    elapsed.textContent = label;
+    seek.setAttribute('aria-valuetext', label);
+  }
+  seek.parentElement.style.setProperty('--progress', (Number(seek.max) > 0 ? value / seek.max * 100 : 0) + '%');
+  if (!seekPreview.hidden || scrubbing) seekPreview.textContent = label;
+}
+
+function followPlayback() {
+  if (progressFrame !== null || !canFollowPlayback()) return;
+  progressFrame = requestAnimationFrame(now => {
+    progressFrame = null;
+    if (!canFollowPlayback()) return;
+    const elapsed = Math.min(0.55, Math.max(0, (now - playbackSample.at) / 1000));
+    const position = Math.min(Number(seek.max), playbackSample.position + elapsed);
+    seek.value = position;
+    updateProgress(position);
+    if (elapsed < 0.55) followPlayback();
+  });
+}
+
+function canFollowPlayback() {
+  return playbackSample?.advancing && !scrubbing && !seek.disabled
+    && !document.hidden && document.hasFocus() && !progressMotion.matches;
 }
 
 function showVolume(value) {
@@ -185,7 +237,10 @@ function showVolume(value) {
 }
 
 function render({ payload: state }) {
-  if (state.trackId !== trackId) scrubbing = false;
+  if (state.trackId !== trackId) {
+    scrubbing = false;
+    seekPreview.hidden = true;
+  }
   trackId = state.trackId;
   byId('song').textContent = state.title;
   byId('song').title = state.title;
@@ -207,6 +262,8 @@ function render({ payload: state }) {
     seek.value = state.position;
     updateProgress(Number(seek.value));
   }
+  playbackSample = { position: state.position, at: performance.now(), advancing: state.advancing };
+  followPlayback();
   volume.disabled = false;
   if (!adjustingVolume) {
     volume.value = state.volume;
@@ -221,17 +278,26 @@ next.onclick = () => send('next');
 toggle.onclick = () => send('toggle');
 seek.onpointerdown = seek.onkeydown = () => { seekTrackId = trackId; };
 seek.oninput = () => {
+  if (seekTrackId !== null && seekTrackId !== trackId) return;
   scrubbing = true;
   updateProgress(Number(seek.value));
+  seekPreview.hidden = false;
 };
 seek.onchange = () => {
+  const shouldSeek = scrubbing && (seekTrackId === null || seekTrackId === trackId);
   scrubbing = false;
-  if (seekTrackId === null || seekTrackId === trackId) {
+  seekPreview.hidden = true;
+  if (shouldSeek) {
     send('seek', { trackId, position: Number(seek.value) });
   }
   seekTrackId = null;
 };
-seek.onpointercancel = () => { scrubbing = false; };
+seek.onpointercancel = () => {
+  scrubbing = false;
+  seekTrackId = null;
+  seekPreview.hidden = true;
+  send('state');
+};
 volume.oninput = () => {
   adjustingVolume = true;
   const value = Number(volume.value);
@@ -254,6 +320,8 @@ window.addEventListener('blur', () => {
   clearInterval(refreshTimer);
   refreshTimer = undefined;
   scrubbing = false;
+  seekTrackId = null;
+  seekPreview.hidden = true;
   adjustingVolume = false;
 });
 window.addEventListener('keydown', event => {

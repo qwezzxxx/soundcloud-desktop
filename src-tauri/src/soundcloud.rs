@@ -428,6 +428,23 @@ impl LikesCache {
 }
 
 #[cfg(test)]
+#[test]
+fn release_cover_uses_soundcloud_artwork() {
+    let uploaded = "https://i1.sndcdn.com/artworks-album-large.jpg";
+    let calculated = "https://i1.sndcdn.com/artworks-calculated-large.jpg";
+    let album = |artwork| serde_json::json!({
+        "artwork_url": artwork,
+        "calculated_artwork_url": calculated,
+    });
+    assert_eq!(SoundCloudClient::format_album(&album(Value::from(uploaded))).cover, uploaded);
+    assert_eq!(SoundCloudClient::format_album(&album(Value::Null)).cover, calculated);
+    assert!(SoundCloudClient::format_album(&serde_json::json!({
+        "artwork_url": "data:image/svg+xml,placeholder",
+        "user": { "avatar_url": uploaded },
+    })).cover.is_empty());
+}
+
+#[cfg(test)]
 mod likes_tests {
     use super::*;
 
@@ -638,7 +655,7 @@ impl SoundCloudClient {
     }
 
     pub fn load_local_likes(&self) -> Vec<FormattedTrack> {
-        let _guard = self.likes_revision.lock().unwrap();
+        let _guard = self.likes_revision.lock().unwrap_or_else(|e| e.into_inner());
         let cfg = self.load_config();
         self.load_likes_cache(&cfg).visible_tracks(&Self::likes_account(&cfg))
     }
@@ -1267,10 +1284,12 @@ impl SoundCloudClient {
 
         if res.status().is_success() {
             let data: Value = res.json().await.map_err(|e| e.to_string())?;
-            let mut updated_cfg = cfg.clone();
-            updated_cfg.user_id = data.get("id").cloned();
-            updated_cfg.user_profile = Some(data.clone());
-            let _ = self.save_config(&updated_cfg);
+            let mut updated_cfg = self.load_config();
+            if updated_cfg.oauth_token == cfg.oauth_token {
+                updated_cfg.user_id = data.get("id").cloned();
+                updated_cfg.user_profile = Some(data.clone());
+                let _ = self.save_config(&updated_cfg);
+            }
             Ok(data)
         } else if let Some(ref prof) = cfg.user_profile {
             Ok(prof.clone())
@@ -1759,21 +1778,43 @@ impl SoundCloudClient {
     }
 
     fn infer_whisper_language_and_prompt(title: Option<&str>, artist: Option<&str>, prompt: Option<&str>) -> (&'static str, Option<String>) {
-        let check_russian_script = |text: &str| -> (usize, usize, bool) {
+        let check_cyrillic_script = |text: &str| -> (usize, usize, bool, bool) {
             let mut cyr = 0usize;
             let mut lat = 0usize;
-            let mut has_ru_specific = false;
+            let mut has_uk_specific = false;
+            let mut has_other_cyrillic = false;
             for ch in text.chars() {
                 if ('\u{0400}'..='\u{04FF}').contains(&ch) {
                     cyr += 1;
-                    if matches!(ch, 'ы' | 'э' | 'ъ' | 'ё' | 'Ы' | 'Э' | 'Ъ' | 'Ё') {
-                        has_ru_specific = true;
+                    if matches!(ch, 'і' | 'ї' | 'є' | 'ґ' | 'І' | 'Ї' | 'Є' | 'Ґ') {
+                        has_uk_specific = true;
+                    } else if matches!(
+                        ch,
+                        'ў' | 'Ў' | 'ј' | 'Ј' | 'љ' | 'Љ' | 'њ' | 'Њ' | 'ћ' | 'Ћ' | 'ђ' | 'Ђ'
+                            | 'џ' | 'Џ' | 'ә' | 'Ә' | 'ғ' | 'Ғ' | 'қ' | 'Қ' | 'ң' | 'Ң'
+                            | 'ө' | 'Ө' | 'ұ' | 'Ұ' | 'ү' | 'Ү' | 'һ' | 'Һ'
+                    ) {
+                        has_other_cyrillic = true;
                     }
                 } else if ch.is_ascii_alphabetic() {
                     lat += 1;
                 }
             }
-            (cyr, lat, has_ru_specific)
+            (cyr, lat, has_uk_specific, has_other_cyrillic)
+        };
+
+        let detect_lang = |cyr: usize, lat: usize, has_uk_specific: bool, has_other_cyrillic: bool, min_cyr: usize| -> &'static str {
+            if cyr >= min_cyr && cyr > lat {
+                if has_uk_specific {
+                    "uk"
+                } else if !has_other_cyrillic {
+                    "ru"
+                } else {
+                    "auto"
+                }
+            } else {
+                "auto"
+            }
         };
 
         if let Some(raw_lyrics) = prompt.map(str::trim).filter(|p| p.chars().count() >= 20) {
@@ -1792,18 +1833,14 @@ impl SoundCloudClient {
             }
             let joined = clean_lines.join(" ");
             let snippet: String = joined.chars().take(240).collect();
-            let (cyr, lat, has_ru_specific) = check_russian_script(raw_lyrics);
-            let lang = if cyr >= 6 && cyr > lat && has_ru_specific { "ru" } else { "auto" };
+            let (cyr, lat, has_uk_specific, has_other_cyrillic) = check_cyrillic_script(raw_lyrics);
+            let lang = detect_lang(cyr, lat, has_uk_specific, has_other_cyrillic, 6);
             return (lang, (!snippet.is_empty()).then_some(snippet));
         }
 
         let meta = format!("{} {}", title.unwrap_or(""), artist.unwrap_or(""));
-        let (cyr, lat, has_ru_specific) = check_russian_script(&meta);
-        if cyr >= 3 && cyr > lat && has_ru_specific {
-            ("ru", None)
-        } else {
-            ("auto", None)
-        }
+        let (cyr, lat, has_uk_specific, has_other_cyrillic) = check_cyrillic_script(&meta);
+        (detect_lang(cyr, lat, has_uk_specific, has_other_cyrillic, 3), None)
     }
 
     fn whisper_has_lyric_words(text: &str) -> bool {
@@ -1873,7 +1910,7 @@ impl SoundCloudClient {
             .to_lowercase()
     }
 
-    fn whisper_output_is_low_quality(lrc: &str, _json_path: &Path, precise: bool) -> bool {
+    fn whisper_output_is_low_quality(lrc: &str, audio_seconds: f64) -> bool {
         let lines = lrc.lines()
             .map(Self::whisper_line_text)
             .filter(|line| Self::whisper_has_lyric_words(line))
@@ -1891,27 +1928,32 @@ impl SoundCloudClient {
             .flat_map(|line| line.split_whitespace())
             .filter(|word| word.chars().any(char::is_alphanumeric))
             .count();
-        if words < 3 || lines.len() < 2 {
+        let min_words = if audio_seconds >= 40.0 { ((audio_seconds / 12.0) as usize).max(8) } else { 3 };
+        if words < min_words.max(3) || lines.len() < 2 {
             return true;
         }
-        if precise {
-            let mut previous = "";
-            let mut run = 0;
-            let mut longest = 0;
-            let mut count = 0;
-            for line in &normalized {
-                run = if line == previous { run + 1 } else { 1 };
-                longest = longest.max(run);
-                previous = line;
-                count += 1;
-            }
-            if (longest == count && longest >= 4)
-                || (longest >= 8 && longest * 2 >= count)
-            {
-                return true;
-            }
+        let mut run = 0;
+        let mut longest = 0;
+        let mut previous = "";
+        for line in &normalized {
+            run = if line == previous { run + 1 } else { 1 };
+            longest = longest.max(run);
+            previous = line;
         }
-        false
+        if (longest >= 3 && longest == normalized.len())
+            || (longest >= 8 && longest * 2 >= normalized.len())
+        {
+            return true;
+        }
+        let unique_words = normalized.iter().flat_map(|line| line.split_whitespace())
+            .collect::<std::collections::HashSet<_>>();
+        words >= 8 && unique_words.len() < 4
+    }
+
+    fn clustered_word_times(words: &[(String, u64, u64, f64)]) -> bool {
+        let clustered = words.windows(2)
+            .filter(|pair| pair[1].1.saturating_sub(pair[0].1) < 6).count();
+        clustered >= 3 && clustered * 5 >= words.len()
     }
 
     pub async fn transcribe_audio_stream(
@@ -1928,24 +1970,24 @@ impl SoundCloudClient {
             return Err("Invalid track id".to_string());
         }
 
-        let has_prompt_lyrics = prompt.map(str::trim).is_some_and(|p| p.chars().count() >= 20);
+        let reference = prompt.map(str::trim).filter(|p| p.chars().count() >= 20);
         // Serialize decoding and check the cache again for queued requests.
         let _job = self.whisper_job.lock().await;
         let cache_dir = self.lyrics_cache_dir();
-        let align_tag = if has_prompt_lyrics { ".aligned" } else { "" };
-        let suffix_v5 = if precise {
-            format!("large-v3-turbo-q5{}.v5", align_tag)
-        } else {
-            format!("base-q5{}.v5", align_tag)
-        };
-        let cache_file_v5 = cache_dir.join(format!("{}.{}.lrc", clean_id, suffix_v5));
+        let model_key = if precise { "large-v3-turbo-q5" } else { "base-q5" };
+        let reference_key = reference.map_or_else(String::new, |text| {
+            use std::hash::{DefaultHasher, Hash, Hasher};
+            let mut hasher = DefaultHasher::new();
+            text.hash(&mut hasher);
+            format!(".aligned-{:x}", hasher.finish())
+        });
+        let cache_file = cache_dir.join(format!("{clean_id}.{model_key}{reference_key}.v9.json"));
 
-        if let Ok(content) = fs::read_to_string(&cache_file_v5) {
-            let content = Self::clean_whisper_lrc(&content);
-            let plain = Self::whisper_lyrics_result(content, precise);
-            let plain_text = plain.get("plainLyrics").and_then(Value::as_str).unwrap_or_default();
-            if !Self::whisper_output_is_low_quality(plain_text, Path::new(""), precise) {
-                return Ok(plain);
+        if let Ok(bytes) = fs::read(&cache_file) {
+            if let Ok(cached) = serde_json::from_slice::<Value>(&bytes) {
+                if cached["whisperRevision"] == 9 && cached["syncedLyrics"].as_str().is_some_and(|s| !s.is_empty()) {
+                    return Ok(cached);
+                }
             }
         }
 
@@ -1966,9 +2008,7 @@ impl SoundCloudClient {
         let temp_lrc = temp_out_base.with_extension("lrc");
         let temp_json = temp_out_base.with_extension("json");
 
-        // 1. Prepare vocal-focused 16kHz mono WAV using ffmpeg:
-        //    stereotools attenuates wide-panned stereo instruments while preserving center lead vocal,
-        //    highpass/lowpass strips sub-bass 808s and high-hat sizzle, dynaudnorm balances verse/hook loudness.
+        // Decode to 16 kHz mono without stereo filtering that can suppress panned vocals.
         let mut ff_cmd = tokio::process::Command::new(&ffmpeg_exe);
         ff_cmd.kill_on_drop(true).args([
             "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
@@ -1981,8 +2021,13 @@ impl SoundCloudClient {
         } else {
             ff_cmd.args(["-t", "420"]);
         }
+        let audio_filter = if precise {
+            "highpass=f=85,lowpass=f=7600,dynaudnorm=f=200:g=11:p=0.90"
+        } else {
+            "highpass=f=90,lowpass=f=7600,dynaudnorm=f=150:g=9:p=0.90"
+        };
         ff_cmd.args([
-            "-af", "stereotools=mlev=1.0:slev=0.35,highpass=f=130,lowpass=f=7000,dynaudnorm=f=150:g=15",
+            "-af", audio_filter,
             "-vn", "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le"
         ]).arg(&temp_wav);
         #[cfg(windows)]
@@ -1997,25 +2042,30 @@ impl SoundCloudClient {
             return Err("Не удалось подготовить аудиофайл для Whisper".to_string());
         }
 
-        let (model_path, vad_model_path) = tokio::join!(
-            async {
-                if precise {
-                    self.ensure_whisper_model_named(PRECISE_WHISPER_MODEL).await
-                } else {
-                    self.ensure_whisper_model().await
-                }
-            },
-            self.ensure_silero_vad_model()
-        );
-        let model_path = model_path?;
+        // A speech detector can cut quiet vocals or sung syllables out of the mix.
+        let model_path = if precise {
+            self.ensure_whisper_model_named(PRECISE_WHISPER_MODEL).await?
+        } else {
+            self.ensure_whisper_model().await?
+        };
+        let audio_seconds = fs::metadata(&temp_wav).map_or(0.0, |file| file.len() as f64 / 32_000.0);
 
         let (lang_arg, prompt_arg) = Self::infer_whisper_language_and_prompt(title, artist, prompt);
         let threads_arg = std::thread::available_parallelism()
-            .map(|n| n.get().clamp(2, 6))
-            .unwrap_or(4)
+            .map(|n| n.get().clamp(1, 3))
+            .unwrap_or(2)
             .to_string();
 
-        let run_whisper_attempt = |exe: &Path, model: &Path, output_base: &Path, use_vad: bool, use_dtw: bool| {
+        let run_whisper_attempt = |exe: &Path, model: &Path, output_base: &Path, vad: Option<&Path>, use_dtw: bool, beam_size: Option<&str>| {
+            #[cfg(target_os = "linux")]
+            let mut cmd = if Path::new("/usr/bin/nice").is_file() {
+                let mut background = tokio::process::Command::new("/usr/bin/nice");
+                background.args(["-n", "10"]).arg(exe);
+                background
+            } else {
+                tokio::process::Command::new(exe)
+            };
+            #[cfg(not(target_os = "linux"))]
             let mut cmd = tokio::process::Command::new(exe);
             cmd.kill_on_drop(true)
                 .arg("-m").arg(model)
@@ -2027,21 +2077,22 @@ impl SoundCloudClient {
                     "-np",
                     "-sns",
                     "-sow",
-                    "-mc", "64",
-                    "-et", "2.2",
-                    "-lpt", "-0.8",
-                    "--no-speech-thold", "0.65",
+                    "-mc", if precise { "128" } else { "64" },
+                    "-et", "2.4",
+                    "-lpt", "-1.0",
+                    "--no-speech-thold", "0.75",
                 ])
                 .arg("-of").arg(output_base);
+            if let Some(bs) = beam_size {
+                cmd.args(["-bs", bs]);
+            }
             if let Some(ref p) = prompt_arg {
                 cmd.arg("--prompt").arg(p);
             }
-            if use_vad {
-                if let Some(ref vad_path) = vad_model_path {
+            if let Some(vad_path) = vad {
                     cmd.arg("--vad")
                         .arg("-vm").arg(vad_path)
-                        .args(["-vt", "0.45", "-vspd", "200", "-vsd", "350", "-vp", "120", "-vo", "0.10"]);
-                }
+                        .args(["-vt", "0.35", "-vspd", "160", "-vsd", "500", "-vp", "220", "-vo", "0.10"]);
             }
             if use_dtw {
                 if let Some(dtw) = Self::dtw_preset_for_model(model) {
@@ -2054,47 +2105,60 @@ impl SoundCloudClient {
         };
 
         let whisper_timeout = if precise { 900 } else { 180 };
-        let mut active_json = temp_json.clone();
-        let mut active_lrc = temp_lrc.clone();
+        let initial_beam = if precise { Some("3") } else { None };
         let mut succeeded = false;
 
         for exe in &whisper_candidates {
-            let use_vad = vad_model_path.is_some() && Self::whisper_supports_vad(exe).await;
-            let status_res = tokio::time::timeout(
+            let status = tokio::time::timeout(
                 std::time::Duration::from_secs(whisper_timeout),
-                run_whisper_attempt(exe, &model_path, &temp_out_base, use_vad, true).status(),
+                run_whisper_attempt(exe, &model_path, &temp_out_base, None, true, initial_beam).status(),
             ).await;
 
-            if let Ok(Ok(status)) = status_res {
-                if status.success() && (temp_json.exists() || temp_lrc.exists()) {
-                    succeeded = true;
-                    break;
-                }
+            if matches!(status, Ok(Ok(exit)) if exit.success()) && (temp_json.exists() || temp_lrc.exists()) {
+                succeeded = true;
+                break;
             }
-            // Retry without DTW/VAD on the same binary only if it failed immediately, or fall through to CPU binary
-            if exe.to_string_lossy().to_lowercase().contains("cuda") {
-                continue;
-            }
-        }
-
-        if !succeeded {
-            return Err("Whisper не смог завершить распознавание".to_string());
         }
 
         // Build cleaned words + natural phrase LRC from JSON (fixing missing DTW & -ml 48 orphan splits)
-        let mut words = Self::extract_whisper_words(&active_json);
-        let mut built_lrc = Self::build_phrase_lrc_from_words(&words);
+        let mut words = if succeeded { Self::extract_whisper_words(&temp_json) } else { Vec::new() };
+        let mut built_lrc = if succeeded { Self::build_phrase_lrc_from_words(&words) } else { String::new() };
 
         // Fallback to raw .lrc if JSON produced nothing
-        if built_lrc.is_empty() && active_lrc.exists() {
-            if let Ok(raw) = fs::read_to_string(&active_lrc) {
+        if succeeded && built_lrc.is_empty() {
+            if let Ok(raw) = fs::read_to_string(&temp_lrc) {
                 built_lrc = Self::clean_whisper_lrc(&raw);
+            }
+        }
+
+        // Try speech filtering only when the full mix did not yield usable words.
+        if !succeeded || Self::clustered_word_times(&words)
+            || Self::whisper_output_is_low_quality(&built_lrc, audio_seconds)
+        {
+            if let Some(vad) = self.ensure_silero_vad_model().await {
+                let retry = temp_dir.path().join("lyrics-vad");
+                for exe in &whisper_candidates {
+                    if !Self::whisper_supports_vad(exe).await { continue; }
+                    let mut cmd = run_whisper_attempt(exe, &model_path, &retry, Some(&vad), false, Some("3"));
+                    let status = tokio::time::timeout(std::time::Duration::from_secs(300), cmd.status()).await;
+                    if !matches!(status, Ok(Ok(exit)) if exit.success()) { continue; }
+                    let candidate = Self::extract_whisper_words(&retry.with_extension("json"));
+                    let text = Self::build_phrase_lrc_from_words(&candidate);
+                    if !Self::clustered_word_times(&candidate)
+                        && !Self::whisper_output_is_low_quality(&text, audio_seconds)
+                    {
+                        words = candidate;
+                        built_lrc = text;
+                        succeeded = true;
+                        break;
+                    }
+                }
             }
         }
 
         // If fast base/tiny model yielded too little and small isn't already active (and user didn't pass official lyrics),
         // only retry on small if small is ALREADY locally installed (avoid surprise 180+ MB download!).
-        let low_quality = Self::whisper_output_is_low_quality(&built_lrc, &active_json, precise);
+        let low_quality = Self::whisper_output_is_low_quality(&built_lrc, audio_seconds);
         if low_quality && !precise && !model_path.to_string_lossy().contains("small") {
             let cfg_dir = self.config_path.parent();
             let local_small = Self::model_search_paths("ggml-small-q5_1.bin", cfg_dir)
@@ -2106,50 +2170,55 @@ impl SoundCloudClient {
                 let small_json = small_base.with_extension("json");
                 let small_lrc = small_base.with_extension("lrc");
                 for exe in &whisper_candidates {
-                    let use_vad = vad_model_path.is_some() && Self::whisper_supports_vad(exe).await;
                     if let Ok(Ok(st)) = tokio::time::timeout(
                         std::time::Duration::from_secs(300),
-                        run_whisper_attempt(exe, &small_model, &small_base, use_vad, true).status(),
+                        run_whisper_attempt(exe, &small_model, &small_base, None, true, Some("3")).status(),
                     ).await {
                         if st.success() && (small_json.exists() || small_lrc.exists()) {
-                            active_json = small_json;
-                            active_lrc = small_lrc;
-                            words = Self::extract_whisper_words(&active_json);
-                            built_lrc = Self::build_phrase_lrc_from_words(&words);
-                            if built_lrc.is_empty() && active_lrc.exists() {
-                                if let Ok(raw) = fs::read_to_string(&active_lrc) {
-                                    built_lrc = Self::clean_whisper_lrc(&raw);
+                            let candidate = Self::extract_whisper_words(&small_json);
+                            let mut text = Self::build_phrase_lrc_from_words(&candidate);
+                            if text.is_empty() {
+                                if let Ok(raw) = fs::read_to_string(&small_lrc) {
+                                    text = Self::clean_whisper_lrc(&raw);
                                 }
                             }
-                            break;
+                            if !Self::clustered_word_times(&candidate)
+                                && !Self::whisper_output_is_low_quality(&text, audio_seconds)
+                            {
+                                words = candidate;
+                                built_lrc = text;
+                                succeeded = true;
+                                break;
+                            }
                         }
                     }
                 }
             }
         }
 
-        if Self::whisper_output_is_low_quality(&built_lrc, &active_json, false) {
+        if !succeeded {
+            return Err("Whisper не смог завершить распознавание".to_string());
+        }
+        if Self::whisper_output_is_low_quality(&built_lrc, audio_seconds) {
             return Err("Whisper распознал слишком мало разборчивого текста. Результат не сохранён.".to_string());
         }
 
-        let final_lrc = if let Some(plain_text) = prompt.map(str::trim).filter(|p| p.chars().count() >= 20) {
-            if !words.is_empty() {
-                Self::align_official_lyrics_to_words(plain_text, &words)
-                    .or_else(|| Self::align_plain_lyrics_to_timestamps(plain_text, &built_lrc))
-                    .unwrap_or(built_lrc)
-            } else {
-                Self::align_plain_lyrics_to_timestamps(plain_text, &built_lrc).unwrap_or(built_lrc)
-            }
-        } else {
-            built_lrc
-        };
+        if Self::clustered_word_times(&words) {
+            return Err("Whisper не смог определить время слов".to_string());
+        }
+        let aligned = reference.and_then(|text| Self::align_official_lyrics_to_words(text, &words));
+        let lyrics_aligned = aligned.is_some();
+        let mut result = Self::whisper_lyrics_result(aligned.unwrap_or(built_lrc), precise);
+        result["lyricsAligned"] = Value::Bool(lyrics_aligned);
 
-        if let Ok(mut staged) = tempfile::NamedTempFile::new_in(&cache_dir) {
-            if std::io::Write::write_all(&mut staged, final_lrc.as_bytes()).is_ok() {
-                let _ = staged.persist(&cache_file_v5);
+        if reference.is_none() || lyrics_aligned {
+            if let Ok(mut staged) = tempfile::NamedTempFile::new_in(&cache_dir) {
+                if serde_json::to_writer(&mut staged, &result).is_ok() {
+                    let _ = staged.persist(&cache_file);
+                }
             }
         }
-        Ok(Self::whisper_lyrics_result(final_lrc, precise))
+        Ok(result)
     }
 
     fn whisper_timestamp(ticks: u64) -> String {
@@ -2373,6 +2442,12 @@ impl SoundCloudClient {
         if words.is_empty() {
             return String::new();
         }
+        fn strip_trailing_quotes(s: &str) -> &str {
+            s.trim_end_matches(['"', '\'', '»', '”', ')', ']'])
+        }
+        let is_sentence_end = |s: &str| strip_trailing_quotes(s).ends_with(['.', '!', '?', '…']);
+        let is_clause_end = |s: &str| strip_trailing_quotes(s).ends_with([',', ';', ':', '—', '–']);
+
         let mut lines: Vec<Vec<(String, u64, u64)>> = Vec::new();
         let mut current: Vec<(String, u64, u64)> = Vec::new();
         let mut current_chars = 0usize;
@@ -2382,16 +2457,21 @@ impl SoundCloudClient {
                 let (_, _, prev_end) = current[current.len() - 1];
                 let prev_text = &current[current.len() - 1].0;
                 let gap = start.saturating_sub(prev_end);
-                let ends_sentence = prev_text.ends_with(['.', '!', '?', '…']);
-                let ends_clause = prev_text.ends_with([',', ';', ':']);
-                let next_word_len = words.get(idx + 1).map(|w| w.0.chars().count()).unwrap_or(0);
+                let ends_sentence = is_sentence_end(prev_text);
+                let ends_clause = is_clause_end(prev_text);
                 let next_gap = words.get(idx + 1).map(|w| w.1.saturating_sub(*end)).unwrap_or(999);
-                let is_orphan_tail = next_gap >= 40 && text.chars().count() <= 10 && next_word_len == 0;
+                let finishes_phrase_soon = is_sentence_end(text) || next_gap >= 75;
+                let projected_chars = current_chars + 1 + text.chars().count();
 
-                let should_break = gap >= 45
-                    || (ends_sentence && current_chars >= 12)
-                    || (ends_clause && current_chars >= 26)
-                    || (current_chars + 1 + text.chars().count() > 50 && current_chars >= 20 && !is_orphan_tail && !(next_gap >= 40 && text.chars().count() <= 8));
+                // Prefer breaking on real sentence boundaries and longer musical pauses;
+                // avoid wrapping right before the final 1-2 short words of a sentence.
+                let should_break = gap >= 80
+                    || (gap >= 55 && current_chars >= 18)
+                    || (ends_sentence && (current_chars >= 8 || current.len() >= 2))
+                    || (ends_clause && current_chars >= 28 && !finishes_phrase_soon)
+                    || (projected_chars > 58
+                        && current_chars >= 24
+                        && !(finishes_phrase_soon && text.chars().count() <= 12 && projected_chars <= 72));
 
                 if should_break {
                     lines.push(std::mem::take(&mut current));
@@ -2556,7 +2636,8 @@ impl SoundCloudClient {
             }
         }
 
-        if anchor_count < 4.min(n) || anchor_count * 5 < n {
+        let min_anchors = if n >= 20 { 6.max((n + 2) / 3) } else { 4.min(n).max((n + 1) / 2) };
+        if anchor_count < min_anchors {
             return None;
         }
 
@@ -2579,8 +2660,12 @@ impl SoundCloudClient {
                 word_times[prev_anchor] = (prev_s, prev_e);
                 let gap_count = idx - prev_anchor;
                 if gap_count > 1 {
-                    let start_span = prev_e.max(prev_s + 10);
-                    let end_span = cur_s.max(start_span);
+                    // Reserve space for skipped words even if the previous token ends at the next anchor.
+                    let available = cur_s.saturating_sub(prev_s);
+                    let step = (available / gap_count as u64).min(18);
+                    let latest = cur_s.saturating_sub(step * (gap_count - 1) as u64);
+                    let start_span = prev_e.max(prev_s + step).min(latest);
+                    let end_span = cur_s;
                     let total_chars: usize = (prev_anchor + 1..idx).map(|k| off_words[k].raw.chars().count().max(1)).sum();
                     let mut acc = 0usize;
                     for k in (prev_anchor + 1)..idx {
@@ -2647,120 +2732,6 @@ impl SoundCloudClient {
         (!out_lines.is_empty()).then(|| out_lines.join("\n"))
     }
 
-    fn align_plain_lyrics_to_timestamps(plain_lyrics: &str, whisper_lrc: &str) -> Option<String> {
-        let official_lines: Vec<&str> = plain_lyrics.lines()
-            .map(str::trim)
-            .filter(|l| {
-                if l.is_empty() { return false; }
-                if l.starts_with('[') && l.ends_with(']') { return false; }
-                if l.starts_with('(') && l.ends_with(')') && l.to_lowercase().contains("instrumental") { return false; }
-                l.chars().any(char::is_alphanumeric)
-            })
-            .collect();
-
-        if official_lines.is_empty() {
-            return None;
-        }
-
-        let mut whisper_segments: Vec<(&str, String, u64)> = Vec::new();
-        for line in whisper_lrc.lines() {
-            let line = line.trim();
-            if let Some((tag, _)) = line.split_once(']') {
-                let tag = tag.trim_start_matches('[');
-                if let Some((min_str, sec_str)) = tag.split_once(':') {
-                    if let (Ok(min), Ok(sec)) = (min_str.parse::<u64>(), sec_str.parse::<f64>()) {
-                        let ms = min * 60_000 + (sec * 1000.0) as u64;
-                        let clean_text = Self::whisper_line_text(line).trim().to_string();
-                        if !clean_text.is_empty() {
-                            whisper_segments.push((tag, clean_text, ms));
-                        }
-                    }
-                }
-            }
-        }
-
-        if whisper_segments.is_empty() {
-            return None;
-        }
-
-        let normalize_words = |s: &str| -> Vec<String> {
-            s.to_lowercase()
-                .split(|c: char| !c.is_alphanumeric())
-                .filter(|w| !w.is_empty())
-                .map(String::from)
-                .collect()
-        };
-
-        let word_overlap = |a: &[String], b: &[String]| -> f32 {
-            if a.is_empty() || b.is_empty() { return 0.0; }
-            let mut matches = 0;
-            for w in a {
-                if b.contains(w) { matches += 1; }
-            }
-            (2.0 * matches as f32) / (a.len() + b.len()) as f32
-        };
-
-        let official_words: Vec<Vec<String>> = official_lines.iter().map(|l| normalize_words(l)).collect();
-        let whisper_words: Vec<Vec<String>> = whisper_segments.iter().map(|(_, t, _)| normalize_words(t)).collect();
-
-        let mut matched_indices: Vec<Option<usize>> = vec![None; official_lines.len()];
-        let mut last_whisper_idx = 0;
-        let mut match_count = 0;
-
-        for (off_idx, off_w) in official_words.iter().enumerate() {
-            if off_w.is_empty() { continue; }
-            let mut best_score = 0.25;
-            let mut best_idx = None;
-
-            let max_search = (last_whisper_idx + 12).min(whisper_segments.len());
-            for w_idx in last_whisper_idx..max_search {
-                let score = word_overlap(off_w, &whisper_words[w_idx]);
-                if score > best_score {
-                    best_score = score;
-                    best_idx = Some(w_idx);
-                }
-            }
-
-            if let Some(idx) = best_idx {
-                matched_indices[off_idx] = Some(idx);
-                last_whisper_idx = idx;
-                match_count += 1;
-            }
-        }
-
-        if match_count == 0 || match_count * 4 < official_lines.len().min(8) {
-            return None;
-        }
-
-        let mut final_lrc = Vec::new();
-        let mut anchor_time = whisper_segments[matched_indices.iter().flatten().next().copied().unwrap_or(0)].2;
-
-        for (i, &line) in official_lines.iter().enumerate() {
-            let timestamp_ms = if let Some(w_idx) = matched_indices[i] {
-                anchor_time = whisper_segments[w_idx].2;
-                anchor_time
-            } else {
-                let next_anchor = matched_indices.iter().enumerate()
-                    .skip(i + 1)
-                    .find_map(|(next_i, opt)| opt.map(|w_idx| (next_i, whisper_segments[w_idx].2)));
-
-                if let Some((next_i, next_time)) = next_anchor {
-                    let step = (next_time.saturating_sub(anchor_time)) / ((next_i - i + 1) as u64);
-                    anchor_time + step
-                } else {
-                    anchor_time + 3000
-                }
-            };
-
-            let mins = timestamp_ms / 60_000;
-            let secs = (timestamp_ms % 60_000) / 1000;
-            let centis = (timestamp_ms % 1000) / 10;
-            final_lrc.push(format!("[{:02}:{:02}.{:02}]{}", mins, secs, centis, line));
-        }
-
-        Some(final_lrc.join("\n"))
-    }
-
     fn whisper_lyrics_result(lrc: String, precise: bool) -> Value {
         let plain = lrc.lines()
             .map(|l| if let Some(idx) = l.find(']') { l[idx + 1..].trim() } else { l.trim() })
@@ -2790,7 +2761,7 @@ impl SoundCloudClient {
             "plainLyrics": plain,
             "isAi": true,
             "whisperPrecise": precise,
-            "whisperRevision": 5
+            "whisperRevision": 9
         })
     }
 
@@ -2842,10 +2813,15 @@ impl SoundCloudClient {
         let id = a.get("id").cloned().unwrap_or(Value::Null);
         let title = a.get("title").and_then(|v| v.as_str()).unwrap_or("Untitled Album").to_string();
         let artist = a.get("user").and_then(|u| u.get("username")).and_then(|v| v.as_str()).unwrap_or("Unknown Artist").to_string();
-        let mut cover = a.get("artwork_url").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        if cover.contains("large.jpg") {
-            cover = cover.replace("large.jpg", "t500x500.jpg");
-        }
+        let cover = ["artwork_url", "calculated_artwork_url"]
+            .into_iter()
+            .filter_map(|field| a.get(field).and_then(Value::as_str))
+            .map(str::trim)
+            .find(|url| tauri::Url::parse(url).is_ok_and(|url| {
+                url.scheme() == "https" && url.host_str().is_some()
+            }))
+            .unwrap_or_default()
+            .to_owned();
         let track_count = a.get("track_count").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
         let release_year = a.get("release_date")
             .or_else(|| a.get("created_at"))
@@ -2972,6 +2948,9 @@ impl SoundCloudClient {
         } else {
             user_id.to_string().trim_matches('"').to_string()
         };
+        if id_str.is_empty() || !id_str.chars().all(|c| c.is_ascii_digit()) {
+            return Ok(Vec::new());
+        }
         let lim = limit.unwrap_or(50);
 
         // 1. Try /toptracks first so "Популярные треки" actually shows the artist's real top hits
@@ -3009,6 +2988,9 @@ impl SoundCloudClient {
         } else {
             user_id.to_string().trim_matches('"').to_string()
         };
+        if id_str.is_empty() || !id_str.chars().all(|c| c.is_ascii_digit()) {
+            return Ok(Vec::new());
+        }
         let lim = limit.unwrap_or(20);
         let url = format!(
             "https://api-v2.soundcloud.com/users/{}/albums?limit={}&client_id={}",
@@ -3066,7 +3048,7 @@ impl SoundCloudClient {
     pub async fn get_liked_tracks(&self, limit: usize) -> Result<Vec<FormattedTrack>, String> {
         let _refresh_guard = self.likes_refresh.lock().await;
         let (cfg, revision_at_start) = {
-            let revision = self.likes_revision.lock().unwrap();
+            let revision = self.likes_revision.lock().unwrap_or_else(|e| e.into_inner());
             (self.load_config(), *revision)
         };
         let client_id = self.get_client_id().await;
@@ -3211,7 +3193,7 @@ impl SoundCloudClient {
             break;
         }
 
-        let revision = self.likes_revision.lock().unwrap();
+        let revision = self.likes_revision.lock().unwrap_or_else(|e| e.into_inner());
         let current_cfg = self.load_config();
         let account = Self::likes_account(&current_cfg);
         let mut cache = self.load_likes_cache(&current_cfg);
@@ -3433,7 +3415,9 @@ impl SoundCloudClient {
         if let Some(data) = Self::request_innertube_player(
             http, video_id, "VISIONOS", "1.02", VISIONOS_UA, &visionos_extra, None
         ).await {
-            if let Some(url) = Self::pick_innertube_audio_url(data.get("streamingData"), false) {
+            if let Some(url) = Self::playable_youtube_url(
+                Self::pick_innertube_audio_url(data.get("streamingData"), false),
+            ).await {
                 return Some(url);
             }
         }
@@ -3463,13 +3447,15 @@ impl SoundCloudClient {
                 };
                 // On ANDROID/IOS fallback, prefer progressive MP4 (formats) first if available, since adaptiveFormats may 403 past 1MB.
                 let streaming = data.get("streamingData");
-                if let Some(url) = Self::pick_innertube_audio_url(
-                    streaming.and_then(|s| s.get("formats")).map(|f| serde_json::json!({ "formats": f })).as_ref(),
-                    true,
-                ) {
+                let progressive = Self::pick_innertube_audio_url(
+                    streaming.and_then(|s| s.get("formats")).map(|f| serde_json::json!({ "formats": f })).as_ref(), true,
+                );
+                let other = Self::pick_innertube_audio_url(streaming, true)
+                    .filter(|url| Some(url) != progressive.as_ref());
+                if let Some(url) = Self::playable_youtube_url(progressive).await {
                     return Some(url);
                 }
-                if let Some(url) = Self::pick_innertube_audio_url(streaming, true) {
+                if let Some(url) = Self::playable_youtube_url(other).await {
                     return Some(url);
                 }
             }
@@ -3637,6 +3623,95 @@ impl SoundCloudClient {
         }
     }
 
+    async fn playable_youtube_url(candidate: Option<String>) -> Option<String> {
+        let url = candidate?;
+        crate::auth_server::is_youtube_stream_playable(&url).await.then_some(url)
+    }
+
+    async fn run_ytdlp(
+        mut command: tokio::process::Command,
+        args: &[&str],
+        timeout: std::time::Duration,
+    ) -> Option<std::process::Output> {
+        command.kill_on_drop(true).args(args);
+        #[cfg(windows)]
+        command.creation_flags(0x08000000);
+
+        let output = tokio::time::timeout(timeout, command.output()).await.ok()?.ok()?;
+        output.status.success().then_some(output)
+    }
+
+    async fn fetch_ytdlp_audio_url(command: tokio::process::Command, yt_url: &str) -> Option<String> {
+        let args = [
+            "--no-warnings",
+            "--no-playlist",
+            "-g",
+            "-f",
+            "bestaudio[ext=m4a]/140/bestaudio",
+            yt_url,
+        ];
+        let output = Self::run_ytdlp(command, &args, std::time::Duration::from_secs(14)).await?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let candidate = stdout.lines().map(str::trim).find(|line| line.starts_with("https://"));
+        Self::playable_youtube_url(candidate.map(str::to_owned)).await
+    }
+
+    async fn resolve_ytdlp_stream(video_id: &str) -> Option<String> {
+        let yt_url = format!("https://www.youtube.com/watch?v={video_id}");
+        let command = tokio::process::Command::new(Self::find_yt_dlp());
+        if let Some(url) = Self::fetch_ytdlp_audio_url(command, &yt_url).await {
+            return Some(url);
+        }
+        #[cfg(not(windows))]
+        {
+            // Extraction can fail transiently for the same video. Keep both attempts
+            // within a single deadline while the HTTP resolver runs independently.
+            tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                for _ in 0..2 {
+                    let mut command = tokio::process::Command::new("uvx");
+                    command.args(["--offline", "yt-dlp"]);
+                    if let Some(url) = Self::fetch_ytdlp_audio_url(command, &yt_url).await {
+                        return Some(url);
+                    }
+                }
+                None
+            }).await.ok().flatten()
+        }
+        #[cfg(windows)]
+        None
+    }
+
+    async fn search_youtube_with_yt_dlp(search_text: &str) -> Vec<(String, String, String, f64)> {
+        let query = format!("ytsearch8:{search_text}");
+        let args = [
+            "--no-warnings",
+            "--no-playlist",
+            "--flat-playlist",
+            "--print",
+            "%(id)s\t%(duration)s\t%(title)s\t%(uploader)s",
+            &query,
+        ];
+        let timeout = std::time::Duration::from_secs(10);
+        let output = Self::run_ytdlp(tokio::process::Command::new(Self::find_yt_dlp()), &args, timeout).await;
+        #[cfg(not(windows))]
+        let output = if output.is_none() {
+            let mut command = tokio::process::Command::new("uvx");
+            command.args(["--offline", "yt-dlp"]);
+            Self::run_ytdlp(command, &args, timeout).await
+        } else {
+            output
+        };
+        let Some(output) = output else { return Vec::new(); };
+        String::from_utf8_lossy(&output.stdout).lines().filter_map(|line| {
+            let mut fields = line.splitn(4, '\t').map(str::trim);
+            let id = fields.next().filter(|id| id.len() == 11)?;
+            let duration = fields.next()?.parse().unwrap_or(0.0);
+            let title = fields.next()?.to_owned();
+            let uploader = fields.next()?.to_owned();
+            Some((id.to_owned(), title, uploader, duration))
+        }).collect()
+    }
+
     pub async fn resolve_youtube_stream_by_id(video_id: &str) -> Option<String> {
         let clean_id = video_id.trim();
         if clean_id.len() != 11
@@ -3659,79 +3734,40 @@ impl SoundCloudClient {
             }
         }
 
-        if let Some(resolved) = Self::fetch_innertube_audio_url(Self::yt_http_client(), clean_id).await {
-            if let Ok(mut c) = stream_cache.lock() {
-                c.insert(
-                    clean_id.to_string(),
-                    (resolved.clone(), std::time::Instant::now()),
-                );
-            }
-            return Some(resolved);
-        }
-
-        let yt_url = format!("https://www.youtube.com/watch?v={}", clean_id);
-        let yt_bin = Self::find_yt_dlp();
-
-        let mut stream_cmd = tokio::process::Command::new(&yt_bin);
-        stream_cmd.args([
-            "--no-warnings",
-            "--no-playlist",
-            "-g",
-            "-f",
-            "bestaudio[ext=m4a]/140/bestaudio",
-            &yt_url,
-        ]);
-        #[cfg(windows)]
-        stream_cmd.creation_flags(0x08000000);
-
-        let res_stream =
-            tokio::time::timeout(std::time::Duration::from_secs(14), stream_cmd.output()).await;
-        if let Ok(Ok(out)) = res_stream {
-            if out.status.success() {
-                let stdout = String::from_utf8_lossy(&out.stdout);
-                if let Some(url) = stdout.lines().find(|l| l.starts_with("http")) {
-                    let resolved = url.trim().to_string();
-                    if let Ok(mut c) = stream_cache.lock() {
-                        c.insert(
-                            clean_id.to_string(),
-                            (resolved.clone(), std::time::Instant::now()),
-                        );
-                    }
-                    return Some(resolved);
+        // Give the HTTP resolver a head start without making yt-dlp wait through every rejected format.
+        let http = Self::fetch_innertube_audio_url(Self::yt_http_client(), clean_id);
+        let yt_dlp = async {
+            tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+            Self::resolve_ytdlp_stream(clean_id).await
+        };
+        tokio::pin!(http, yt_dlp);
+        let resolved = tokio::select! {
+            result = &mut http => match result {
+                Some(url) => Some(url),
+                None => yt_dlp.await,
+            },
+            result = &mut yt_dlp => match result {
+                Some(url) => Some(url),
+                None => http.await,
+            },
+        }?;
+        if let Ok(mut cache) = stream_cache.lock() {
+            cache.retain(|_, (_, ts)| ts.elapsed() < std::time::Duration::from_secs(7200));
+            if cache.len() >= 256 {
+                if let Some(oldest_key) = cache
+                    .iter()
+                    .min_by_key(|(_, (_, ts))| *ts)
+                    .map(|(k, _)| k.clone())
+                {
+                    cache.remove(&oldest_key);
                 }
             }
+            cache.insert(
+                clean_id.to_string(),
+                (resolved.clone(), std::time::Instant::now()),
+            );
         }
-
-        #[cfg(not(windows))]
-        {
-            let mut uvx_cmd = tokio::process::Command::new("uvx");
-            uvx_cmd.args([
-                "--offline",
-                "yt-dlp",
-                "--no-warnings",
-                "--no-playlist",
-                "-g",
-                "-f",
-                "bestaudio[ext=m4a]/140/bestaudio",
-                &yt_url,
-            ]);
-            if let Ok(Ok(out)) = tokio::time::timeout(std::time::Duration::from_secs(14), uvx_cmd.output()).await {
-                if out.status.success() {
-                    let stdout = String::from_utf8_lossy(&out.stdout);
-                    if let Some(url) = stdout.lines().find(|l| l.starts_with("http")) {
-                        let resolved = url.trim().to_string();
-                        if let Ok(mut c) = stream_cache.lock() {
-                            c.insert(
-                                clean_id.to_string(),
-                                (resolved.clone(), std::time::Instant::now()),
-                            );
-                        }
-                        return Some(resolved);
-                    }
-                }
-            }
-        }
-        None
+        Some(resolved)
     }
 
     pub async fn resolve_official_youtube_stream(
@@ -3760,6 +3796,7 @@ impl SoundCloudClient {
         );
         let yt_cache = YT_SEARCH_CACHE
             .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+        let mut attempted = std::collections::HashSet::new();
         if let Some((cached_id, cached_at)) = yt_cache
             .lock()
             .ok()
@@ -3769,14 +3806,14 @@ impl SoundCloudClient {
                 if let Some(raw_url) = Self::resolve_youtube_stream_by_id(&cached_id).await {
                     return crate::auth_server::register_youtube_stream(&raw_url);
                 }
+                attempted.insert(cached_id);
             }
         }
 
         let target_sec = duration_ms as f64 / 1000.0;
         let lower_orig_title = clean_title.to_lowercase();
         let lower_orig_artist = clean_artist.to_lowercase();
-        let mut best_id: Option<String> = None;
-        let mut best_score: i32 = -1;
+        let mut candidates = Vec::new();
 
         // 1. Fast path (~200-350ms): YouTube Web Innertube search returns exact channel & duration.
         for (vid_id, v_title, owner, dur_sec) in Self::search_youtube_web(&self.http, &search_text).await {
@@ -3788,15 +3825,12 @@ impl SoundCloudClient {
                 &owner,
                 dur_sec,
             ) {
-                if score > best_score {
-                    best_score = score;
-                    best_id = Some(vid_id);
-                }
+                candidates.push((score, vid_id, v_title, owner));
             }
         }
 
         // 2. Secondary fast path: YouTube Music Innertube HTTP API.
-        if best_id.is_none() {
+        if candidates.is_empty() {
             let ytm_hits = crate::multi_providers::MultiProviders::search_youtube_music(
                 &self.http,
                 &search_text,
@@ -3815,74 +3849,54 @@ impl SoundCloudClient {
                     &hit.artist,
                     dur_sec,
                 ) {
-                    if score > best_score {
-                        best_score = score;
-                        best_id = Some(vid_id.to_string());
-                    }
+                    candidates.push((score, vid_id.to_string(), hit.title, hit.artist));
                 }
             }
         }
 
-        // Slow fallback (~3-4s): spawn yt-dlp search only if fast HTTP search found no match.
-        if best_id.is_none() {
-            let query = format!("ytsearch8:{}", search_text);
-            let yt_bin = Self::find_yt_dlp();
-            let mut search_cmd = tokio::process::Command::new(&yt_bin);
-            search_cmd.args([
-                "--no-warnings",
-                "--no-playlist",
-                "--flat-playlist",
-                "--print",
-                "%(id)s\t%(duration)s\t%(title)s\t%(uploader)s",
-                &query,
-            ]);
-            #[cfg(windows)]
-            search_cmd.creation_flags(0x08000000);
-
-            if let Ok(Ok(out)) =
-                tokio::time::timeout(std::time::Duration::from_secs(10), search_cmd.output()).await
-            {
-                if out.status.success() {
-                    let stdout = String::from_utf8_lossy(&out.stdout);
-                    for line in stdout.lines() {
-                        let parts: Vec<&str> = line.split('\t').collect();
-                        let vid_id = parts.first().map(|s| s.trim()).unwrap_or("");
-                        if vid_id.is_empty() || vid_id == "NA" {
-                            continue;
-                        }
-                        let dur_sec: f64 =
-                            parts.get(1).and_then(|s| s.trim().parse().ok()).unwrap_or(0.0);
-                        let v_title = parts.get(2).map(|s| s.trim()).unwrap_or("");
-                        let uploader = parts.get(3).map(|s| s.trim()).unwrap_or("");
-                        if let Some(score) = Self::score_youtube_candidate(
-                            &lower_orig_artist,
-                            &lower_orig_title,
-                            target_sec,
-                            v_title,
-                            uploader,
-                            dur_sec,
-                        ) {
-                            if score > best_score {
-                                best_score = score;
-                                best_id = Some(vid_id.to_string());
+        // A search hit can have no playable media. Try distinct recordings, keeping
+        // the original title and artist on subsequent attempts.
+        for use_ytdlp in [false, true] {
+            if use_ytdlp {
+                for (id, title, owner, duration) in Self::search_youtube_with_yt_dlp(&search_text).await {
+                    if let Some(score) = Self::score_youtube_candidate(
+                        &lower_orig_artist, &lower_orig_title, target_sec, &title, &owner, duration,
+                    ) {
+                        candidates.push((score, id, title, owner));
+                    }
+                }
+            }
+            candidates.sort_by_key(|(score, ..)| std::cmp::Reverse(*score));
+            for (_, id, title, owner) in candidates.drain(..) {
+                if attempted.contains(&id) { continue; }
+                if !attempted.is_empty() {
+                    let name = title.to_lowercase();
+                    if !name.contains(&lower_orig_title) || !(name.contains(&lower_orig_artist)
+                        || owner.to_lowercase().contains(&lower_orig_artist)) {
+                        continue;
+                    }
+                }
+                if let Some(url) = Self::resolve_youtube_stream_by_id(&id).await {
+                    let stream = crate::auth_server::register_youtube_stream(&url)?;
+                    if let Ok(mut cache) = yt_cache.lock() {
+                        cache.retain(|_, (_, ts)| ts.elapsed() < std::time::Duration::from_secs(21600));
+                        if cache.len() >= 512 {
+                            if let Some(oldest_key) = cache
+                                .iter()
+                                .min_by_key(|(_, (_, ts))| *ts)
+                                .map(|(k, _)| k.clone())
+                            {
+                                cache.remove(&oldest_key);
                             }
                         }
+                        cache.insert(cache_key, (id, std::time::Instant::now()));
                     }
+                    return Some(stream);
                 }
+                attempted.insert(id);
+                if attempted.len() >= 3 { return None; }
             }
         }
-
-        if let Some(id_ref) = best_id.as_ref() {
-            if let Ok(mut c) = yt_cache.lock() {
-                c.insert(cache_key, (id_ref.clone(), std::time::Instant::now()));
-            }
-        }
-        if let Some(id) = best_id {
-            if let Some(raw_url) = Self::resolve_youtube_stream_by_id(&id).await {
-                return crate::auth_server::register_youtube_stream(&raw_url);
-            }
-        }
-
         None
     }
 
@@ -3962,102 +3976,31 @@ impl SoundCloudClient {
 
 
 
-        let (id_str, opt_title, opt_artist, _opt_duration, opt_provider) = if let Some(obj) = track_id.as_object() {
-
-
-
+        let (id_str, opt_title, opt_artist, _opt_duration, opt_provider, attempt) = if let Some(obj) = track_id.as_object() {
             let id = obj.get("id").map(|v| {
-
-
-
                 if let Some(n) = v.as_i64() {
-
-
-
                     n.to_string()
-
-
-
                 } else if let Some(s) = v.as_str() {
-
-
-
                     s.to_string()
-
-
-
                 } else {
-
-
-
                     v.to_string().trim_matches('"').to_string()
-
-
-
                 }
-
-
-
             }).unwrap_or_default();
-
-
-
             let title = obj.get("title").and_then(|v| v.as_str()).map(|s| s.to_string());
-
-
-
             let artist = obj.get("artist").and_then(|v| v.as_str()).map(|s| s.to_string());
-
-
-
             let dur = obj.get("duration").and_then(|v| v.as_u64());
-
-
-
             let prov = obj.get("provider").and_then(|v| v.as_str()).map(|s| s.to_string());
-
-
-
-            (id, title, artist, dur, prov)
-
-
-
+            let attempt = obj.get("attempt").and_then(|v| v.as_u64()).unwrap_or(0);
+            (id, title, artist, dur, prov, attempt)
         } else {
-
-
-
             let id = if let Some(n) = track_id.as_i64() {
-
-
-
                 n.to_string()
-
-
-
             } else if let Some(s) = track_id.as_str() {
-
-
-
                 s.to_string()
-
-
-
             } else {
-
-
-
                 track_id.to_string().trim_matches('"').to_string()
-
-
-
             };
-
-
-
-            (id, None, None, None, None)
-
-
-
+            (id, None, None, None, None, 0)
         };
 
 
@@ -4214,7 +4157,7 @@ impl SoundCloudClient {
         let mut auth = session_auth.as_deref();
         let mut last_err = "No track found".to_string();
 
-        if !id_str.is_empty() {
+        if !id_str.is_empty() && id_str.chars().all(|c| c.is_ascii_digit()) {
             while let Some(cid) = client_ids.pop_front() {
                 let url = format!("https://api-v2.soundcloud.com/tracks/{}?client_id={}", id_str, cid);
                 let res = match self.public_track_request(&url, &mut auth).await {
@@ -4398,6 +4341,36 @@ impl SoundCloudClient {
 
 
 
+                        if attempt == 1 && unencrypted_candidates.len() > 1 {
+                            let primary_mime = unencrypted_candidates[0]
+                                .get("format")
+                                .and_then(|f| f.get("mime_type"))
+                                .and_then(|m| m.as_str())
+                                .unwrap_or("");
+                            let mut reordered: Vec<&Value> = unencrypted_candidates
+                                .iter()
+                                .skip(1)
+                                .copied()
+                                .filter(|tc| {
+                                    tc.get("format")
+                                        .and_then(|f| f.get("mime_type"))
+                                        .and_then(|m| m.as_str())
+                                        .unwrap_or("")
+                                        != primary_mime
+                                })
+                                .collect();
+                            for tc in unencrypted_candidates.iter().skip(1).copied() {
+                                if !reordered.iter().any(|r| std::ptr::eq(*r, tc)) {
+                                    reordered.push(tc);
+                                }
+                            }
+                            // The original format may play with a newly signed URL.
+                            reordered.push(unencrypted_candidates[0]);
+                            unencrypted_candidates = reordered;
+                        } else if attempt >= 2 {
+                            unencrypted_candidates.clear();
+                        }
+
                         for tc in unencrypted_candidates {
 
 
@@ -4493,7 +4466,7 @@ impl SoundCloudClient {
                     }
                 }
 
-                return Err("SoundCloud: трек защищён DRM и недоступен для воспроизведения".to_string());
+                last_err = "Не удалось получить аудиопоток SoundCloud или резервную запись".to_string();
 
 
 
@@ -5152,7 +5125,7 @@ pub async fn login_account(&self, identifier: String, token: Option<String>) -> 
         // Preserve the order of consecutive likes and unlikes on SoundCloud.
         let _request_guard = self.like_requests.lock().await;
         let cfg = {
-            let mut revision = self.likes_revision.lock().unwrap();
+            let mut revision = self.likes_revision.lock().unwrap_or_else(|e| e.into_inner());
             let cfg = self.load_config();
             let mut cache = self.load_likes_cache(&cfg);
             let account = Self::likes_account(&cfg);
@@ -5668,18 +5641,9 @@ pub async fn login_account(&self, identifier: String, token: Option<String>) -> 
 
 
 
-                    let mut updated_cfg = cfg.clone();
-
-
-
+                    let mut updated_cfg = self.load_config();
                     updated_cfg.cached_mixed = Some(data.clone());
-
-
-
                     updated_cfg.mixed_updated_at = Some(ts);
-
-
-
                     let _ = self.save_config(&updated_cfg);
 
 
@@ -6252,8 +6216,13 @@ pub async fn login_account(&self, identifier: String, token: Option<String>) -> 
             Self::fetch_qq_lyrics(&http_q, &q_title, &q_artist, dur_val).await
         };
 
-        // Run LRCLIB, QQ Music, and Genius concurrently!
-        let (lrclib_res, qq_res, genius_res) = tokio::join!(lrclib_task, qq_task, genius_task);
+        // Start all sources together, but don't wait for fallbacks when LRCLIB has synced lyrics.
+        let fallback = async { tokio::join!(qq_task, genius_task) };
+        tokio::pin!(lrclib_task, fallback);
+        let (lrclib_res, completed_fallback) = tokio::select! {
+            lrc = lrclib_task.as_mut() => (lrc, None),
+            other = fallback.as_mut() => (lrclib_task.await, Some(other)),
+        };
 
         // 1. If LRCLIB found synced lyrics, prioritize it!
         if let Some(ref lrc_data) = lrclib_res {
@@ -6261,6 +6230,11 @@ pub async fn login_account(&self, identifier: String, token: Option<String>) -> 
                 return Ok(lrc_data.clone());
             }
         }
+
+        let (qq_res, genius_res) = match completed_fallback {
+            Some(results) => results,
+            None => fallback.await,
+        };
 
         // 2. If QQ Music found synced lyrics, prioritize it!
         if let Some(ref qq_data) = qq_res {
@@ -6486,7 +6460,7 @@ fn is_soundcloud_api_url(raw: &str) -> bool {
     })
 }
 
-fn is_transcription_stream_url(raw: &str) -> bool {
+pub(crate) fn is_transcription_stream_url(raw: &str) -> bool {
     let Ok(url) = tauri::Url::parse(raw) else { return false; };
     if !url.username().is_empty() || url.password().is_some() { return false; }
     if crate::auth_server::is_registered_stream_url(&url) { return true; }
@@ -6540,6 +6514,36 @@ mod whisper_tests {
             None,
         );
         assert_eq!(ru_lang, "ru");
+
+        let (ru_no_special_lang, _) = SoundCloudClient::infer_whisper_language_and_prompt(
+            Some("Группа крови"),
+            Some("Кино"),
+            None,
+        );
+        assert_eq!(ru_no_special_lang, "ru");
+
+        let (uk_lang, _) = SoundCloudClient::infer_whisper_language_and_prompt(
+            Some("Обійми"),
+            Some("Океан Ельзи"),
+            None,
+        );
+        assert_eq!(uk_lang, "uk");
+    }
+
+    #[test]
+    fn rejects_collapsed_word_times_but_accepts_fast_verses() {
+        let words = |step: u64| (0_u64..7).map(|i| (String::from("word"), i * step, i * step + 1, 0.9)).collect::<Vec<_>>();
+        assert!(SoundCloudClient::clustered_word_times(&words(0)));
+        assert!(!SoundCloudClient::clustered_word_times(&words(10)));
+    }
+
+    #[test]
+    fn whisper_rejects_a_few_words_for_a_full_song() {
+        let fragment = "[00:02.00]<00:02.00>Один <00:02.50>два\n[00:04.00]<00:04.00>Три <00:04.50>четыре";
+        assert!(SoundCloudClient::whisper_output_is_low_quality(fragment, 60.0));
+        assert!(!SoundCloudClient::whisper_output_is_low_quality(fragment, 8.0));
+        let looped_fragment = "[00:01.00]I can only hear this line\n".repeat(4);
+        assert!(SoundCloudClient::whisper_output_is_low_quality(&looped_fragment, 30.0));
     }
 
     #[test]
@@ -6556,6 +6560,23 @@ mod whisper_tests {
         assert_eq!(lines.len(), 2);
         assert!(lines[0].contains("[00:02.12]<00:02.12>This <00:02.30>is <00:02.66>home<00:03.00>"));
         assert!(lines[1].contains("[00:04.00]<00:04.00>Next <00:04.20>line<00:04.60>"));
+    }
+
+    #[test]
+    fn phrase_builder_groups_by_sentences_without_mid_sentence_chopping() {
+        let words = vec![
+            ("Я".to_string(), 100, 120, 0.9),
+            ("иду".to_string(), 120, 150, 0.9),
+            ("один.".to_string(), 200, 240, 0.9), // 0.5s breath pause inside short sentence (< 18 chars)
+            ("Ночь".to_string(), 250, 280, 0.9),
+            ("зовет".to_string(), 280, 320, 0.9),
+            ("домой!".to_string(), 320, 360, 0.9),
+        ];
+        let lrc = SoundCloudClient::build_phrase_lrc_from_words(&words);
+        let lines: Vec<&str> = lrc.lines().collect();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].contains("Я") && lines[0].contains("один."));
+        assert!(lines[1].contains("Ночь") && lines[1].contains("домой!"));
     }
 
     #[test]
@@ -6578,6 +6599,25 @@ mod whisper_tests {
         assert!(aligned.contains("Всё"));
         assert!(aligned.contains("<00:04.64>Твоя"));
         assert!(aligned.contains("<00:09.00>Всё"));
+    }
+
+    #[test]
+    fn word_alignment_succeeds_with_sparse_anchors_on_full_lyrics() {
+        let official = "one two three four five\nsix seven eight nine ten\neleven twelve thirteen fourteen fifteen\nsixteen seventeen eighteen nineteen twenty";
+        // 8 out of 20 words matched (40% >= 33% threshold for n >= 20)
+        let whisper = vec![
+            ("one".to_string(), 100, 140, 0.9),
+            ("four".to_string(), 220, 260, 0.9),
+            ("seven".to_string(), 340, 380, 0.9),
+            ("ten".to_string(), 460, 500, 0.9),
+            ("twelve".to_string(), 540, 580, 0.9),
+            ("fifteen".to_string(), 660, 700, 0.9),
+            ("seventeen".to_string(), 740, 780, 0.9),
+            ("twenty".to_string(), 860, 900, 0.9),
+        ];
+        let aligned = SoundCloudClient::align_official_lyrics_to_words(official, &whisper).unwrap();
+        assert!(aligned.contains("one"));
+        assert!(aligned.contains("twenty"));
     }
 
     #[test]

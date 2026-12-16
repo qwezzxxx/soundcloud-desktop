@@ -86,6 +86,38 @@ mod tests {
             assert!(!is_registered_stream_url(&tauri::Url::parse(rejected).unwrap()));
         }
     }
+
+    #[tokio::test]
+    async fn playback_probe_rejects_streams_that_only_allow_bounded_ranges() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut buffer = [0; 2048];
+                let (_, headers_end) = read_headers(&mut stream, &mut buffer).await.unwrap();
+                let headers = std::str::from_utf8(&buffer[..headers_end]).unwrap();
+                let range = request_header(headers, "Range");
+                let blocked = headers.starts_with("GET /bounded-only ") && range != Some("bytes=0-2047");
+                if blocked {
+                    write_empty(&mut stream, "403 Forbidden").await;
+                } else {
+                    let status = if range.is_some() { "206 Partial Content" } else { "200 OK" };
+                    let response = format!("HTTP/1.1 {status}\r\nContent-Type: audio/mp4\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    stream.write_all(response.as_bytes()).await.unwrap();
+                }
+            }
+        });
+        let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(2)).build().unwrap();
+        let blocked = tauri::Url::parse(&format!("http://{address}/bounded-only")).unwrap();
+        let playable = tauri::Url::parse(&format!("http://{address}/playable")).unwrap();
+        assert_eq!(
+            client.get(blocked.clone()).header("Range", "bytes=0-2047").send().await.unwrap().status(),
+            reqwest::StatusCode::PARTIAL_CONTENT
+        );
+        assert!(!youtube_media_supports_playback(&client, &blocked).await);
+        assert!(youtube_media_supports_playback(&client, &playable).await);
+        server.abort();
+    }
 }
 
 fn get_http_client() -> Option<&'static reqwest::Client> {
@@ -103,6 +135,70 @@ fn get_http_client() -> Option<&'static reqwest::Client> {
             .build()
             .ok()
     }).as_ref()
+}
+
+async fn request_youtube_media(
+    client: &reqwest::Client,
+    method: reqwest::Method,
+    url: &tauri::Url,
+    range: Option<&str>,
+) -> Option<reqwest::Response> {
+    let candidate_uas = [
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36",
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+        "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip",
+    ];
+    let mut last_response = None;
+    for ua in candidate_uas {
+        let mut request = client
+            .request(method.clone(), url.clone())
+            .header(reqwest::header::USER_AGENT, ua);
+        if let Some(range) = range {
+            request = request.header(reqwest::header::RANGE, range);
+        }
+        let Ok(response) = request.send().await else {
+            continue;
+        };
+        if response.status() != reqwest::StatusCode::FORBIDDEN {
+            return Some(response);
+        }
+        last_response = Some(response);
+    }
+    last_response
+}
+
+fn youtube_media_type(response: &reqwest::Response) -> Option<String> {
+    response.headers().get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .map(|value| value.trim().to_ascii_lowercase())
+        .filter(|value| value.starts_with("audio/") || value == "video/mp4" || value == "application/octet-stream")
+}
+
+async fn youtube_media_supports_playback(client: &reqwest::Client, url: &tauri::Url) -> bool {
+    // Both request forms are used by media players. A bounded range can succeed while
+    // the initial GET or an open-ended range is forbidden.
+    for range in [None, Some("bytes=0-")] {
+        let Some(response) = request_youtube_media(client, reqwest::Method::GET, url, range).await
+        else {
+            return false;
+        };
+        if !matches!(response.status().as_u16(), 200 | 206)
+            || youtube_media_type(&response).is_none()
+        {
+            return false;
+        }
+    }
+    true
+}
+
+pub(crate) async fn is_youtube_stream_playable(raw: &str) -> bool {
+    let Ok(url) = tauri::Url::parse(raw) else { return false; };
+    if !is_youtube_media_url(&url) { return false; }
+    let Some(client) = get_http_client() else { return false; };
+    tokio::time::timeout(Duration::from_secs(4), youtube_media_supports_playback(client, &url))
+        .await
+        .unwrap_or(false)
 }
 
 pub fn start_auth_server(sc: Arc<SoundCloudClient>, app: AppHandle) {
@@ -151,6 +247,11 @@ pub fn start_auth_server(sc: Arc<SoundCloudClient>, app: AppHandle) {
                             write_empty(&mut stream, "403 Forbidden").await;
                             return;
                         }
+                        let is_allowed_origin = |val: &str| {
+                            val.starts_with("http://127.0.0.1:49221")
+                                || val.starts_with("http://localhost:49221")
+                                || val.starts_with("https://soundcloud.com")
+                        };
 
                         match (method, path) {
                             ("GET" | "HEAD" | "OPTIONS", path) if path.starts_with("/stream?key=") => {
@@ -160,6 +261,12 @@ pub fn start_auth_server(sc: Arc<SoundCloudClient>, app: AppHandle) {
                                 write_login_page(&mut stream, "200 OK", LOGIN_STEPS).await;
                             }
                             ("GET", path) if path.starts_with("/auth") => {
+                                if let Some(origin) = request_header(&request_str, "Origin").or_else(|| request_header(&request_str, "Referer")) {
+                                    if !is_allowed_origin(origin) {
+                                        write_empty(&mut stream, "403 Forbidden").await;
+                                        return;
+                                    }
+                                }
                                 let token = if let Some(idx) = path.find("token=") {
                                     let raw = &path[idx + 6..];
                                     let end = raw.find('&').unwrap_or(raw.len());
@@ -186,6 +293,16 @@ pub fn start_auth_server(sc: Arc<SoundCloudClient>, app: AppHandle) {
                                 }
                             }
                             ("POST", "/auth") => {
+                                let origin_ok = request_header(&request_str, "Origin")
+                                    .or_else(|| request_header(&request_str, "Referer"))
+                                    .is_some_and(|origin| {
+                                        origin.starts_with("http://127.0.0.1:49221")
+                                            || origin.starts_with("http://localhost:49221")
+                                    });
+                                if !origin_ok {
+                                    write_empty(&mut stream, "403 Forbidden").await;
+                                    return;
+                                }
                                 let length = request_header(&request_str, "Content-Length")
                                     .and_then(|length| length.parse::<usize>().ok())
                                     .filter(|&length| length <= 8192);
@@ -265,12 +382,8 @@ async fn serve_stream(stream: &mut TcpStream, method: &str, path: &str, headers:
         write_empty(stream, "502 Bad Gateway").await;
         return;
     };
-    let mut request = if method == "HEAD" { client.head(url.clone()) } else { client.get(url.clone()) };
-    request = request.header(reqwest::header::USER_AGENT, "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36");
-    if let Some(range) = request_header(headers, "Range") {
-        request = request.header(reqwest::header::RANGE, range);
-    }
-    let Ok(mut response) = request.send().await else {
+    let request_method = if method == "HEAD" { reqwest::Method::HEAD } else { reqwest::Method::GET };
+    let Some(mut response) = request_youtube_media(client, request_method, &url, request_header(headers, "Range")).await else {
         write_empty(stream, "502 Bad Gateway").await;
         return;
     };
@@ -294,10 +407,7 @@ async fn serve_stream(stream: &mut TcpStream, method: &str, path: &str, headers:
             return;
         }
     };
-    let media_type = response.headers().get(reqwest::header::CONTENT_TYPE).and_then(|value| value.to_str().ok())
-        .and_then(|value| value.split(';').next())
-        .map(|value| value.trim().to_ascii_lowercase())
-        .filter(|value| value.starts_with("audio/") || value == "video/mp4" || value == "application/octet-stream");
+    let media_type = youtube_media_type(&response);
     if media_type.is_none() && response.status().is_success() {
         write_empty(stream, "502 Bad Gateway").await;
         return;
@@ -457,10 +567,10 @@ const LOGIN_STEPS: &str = r#"<main class="connect">
     <details>
         <summary>Войти с помощью токена</summary>
             <p>Скопируйте oauth_token из cookies или запросов и нажмите «Войти»:</p>
-            <div class="token-row">
-                <input id="token-input" class="token-input" type="password" aria-label="Токен SoundCloud" autocomplete="off" placeholder="2-29... или OAuth ...">
-                <button class="button" style="margin:0; cursor:pointer;" onclick="var val=document.getElementById('token-input').value.trim();if(!val){alert('Вставьте токен!');return;}window.location.href='/auth?token='+encodeURIComponent(val);">Войти</button>
-            </div>
+            <form class="token-row" method="POST" action="/auth" onsubmit="var inp=document.getElementById('token-input');inp.value=inp.value.trim();if(!inp.value){alert('Вставьте токен!');return false;}return true;">
+                <input id="token-input" name="token" class="token-input" type="password" aria-label="Токен SoundCloud" autocomplete="off" placeholder="2-29... или OAuth ...">
+                <button class="button" type="submit" style="margin:0; cursor:pointer;">Войти</button>
+            </form>
             <p class="hint">В браузере: нажмите <code>F12</code> на soundcloud.com → вкладка <code>Application</code> (Приложение) → <code>Cookies</code> → скопируйте <code>oauth_token</code>.</p>
     </details>
     </div>

@@ -45,38 +45,40 @@ impl MprisManager {
                     return;
                 };
 
+                let emit_or_headless = |app: &AppHandle, cmd: &str| {
+                    if app.get_webview_window("main").is_some() {
+                        let _ = app.emit("mpris-control", cmd);
+                    } else {
+                        crate::handle_headless_mpris(app, cmd);
+                    }
+                };
                 let app_pp = app.clone();
                 player.connect_play_pause(move |_| {
-                    let _ = app_pp.emit("mpris-control", "play_pause");
+                    emit_or_headless(&app_pp, "play_pause");
                 });
                 let app_play = app.clone();
                 player.connect_play(move |_| {
-                    let _ = app_play.emit("mpris-control", "play");
+                    emit_or_headless(&app_play, "play");
                 });
                 let app_pause = app.clone();
                 player.connect_pause(move |_| {
-                    let _ = app_pause.emit("mpris-control", "pause");
+                    emit_or_headless(&app_pause, "pause");
                 });
                 let app_next = app.clone();
                 player.connect_next(move |_| {
-                    let _ = app_next.emit("mpris-control", "next");
+                    emit_or_headless(&app_next, "next");
                 });
                 let app_prev = app.clone();
                 player.connect_previous(move |_| {
-                    let _ = app_prev.emit("mpris-control", "prev");
+                    emit_or_headless(&app_prev, "prev");
                 });
                 let app_stop = app.clone();
                 player.connect_stop(move |_| {
-                    let _ = app_stop.emit("mpris-control", "pause");
+                    emit_or_headless(&app_stop, "pause");
                 });
                 let app_raise = app.clone();
                 player.connect_raise(move |_| {
-                    if let Some(w) = app_raise.get_webview_window("main") {
-                        let _ = w.set_skip_taskbar(false);
-                        let _ = w.show();
-                        let _ = w.unminimize();
-                        let _ = w.set_focus();
-                    }
+                    crate::recreate_or_show_main_window(&app_raise);
                 });
 
                 tokio::task::spawn_local(player.run());
