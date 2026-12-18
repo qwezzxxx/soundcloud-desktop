@@ -10307,6 +10307,7 @@
       let muted = false;
       let playbackRate = 1;
       let metadataFired = false;
+      let playbackStarted = false;
       let srcReady = false;
       let mediaError = null;
       let pollTimer = null;
@@ -10336,6 +10337,7 @@
           const reqSeekGen = seekGeneration;
           polling = true;
           try {
+            const requestedAt = performance.now();
             const st = await invoke('linux_audio_get_state', { slot: slotIndex });
             if (pollTimer !== timer || gen !== srcGeneration || reqSeekGen !== seekGeneration) return;
             if (st.error) {
@@ -10346,17 +10348,22 @@
               target.dispatchEvent(new Event('error'));
               return;
             }
+            const positionAdvanced = !seeking && Number.isFinite(st.position)
+              && st.position > currentTime;
+            if (!seeking && Number.isFinite(st.position)) {
+              currentTime = st.position;
+              currentTimeAtMs = (requestedAt + performance.now()) / 2;
+            }
             if (Number.isFinite(st.duration) && st.duration > 0) {
               duration = st.duration;
               if (!metadataFired) {
                 metadataFired = true;
                 target.dispatchEvent(new Event('loadedmetadata'));
-                if (!paused) target.dispatchEvent(new Event('playing'));
               }
             }
-            if (!seeking && reqSeekGen === seekGeneration && Number.isFinite(st.position)) {
-              currentTime = st.position;
-              currentTimeAtMs = performance.now();
+            if (!paused && !st.ended && !playbackStarted && positionAdvanced) {
+              playbackStarted = true;
+              target.dispatchEvent(new Event('playing'));
             }
             if (audioEngine === wrapper && Array.isArray(st.spectrum) && st.spectrum.length) {
               latestLinuxSpectrum = st.spectrum;
@@ -10396,6 +10403,7 @@
             currentTime = 0;
             currentTimeAtMs = 0;
             metadataFired = false;
+            playbackStarted = false;
             srcReady = false;
             seeking = false;
             mediaError = null;
@@ -10420,15 +10428,13 @@
           if (gen !== srcGeneration || paused || !src) return;
           currentTimeAtMs = performance.now();
           target.dispatchEvent(new Event('play'));
-          if (metadataFired) {
-            target.dispatchEvent(new Event('playing'));
-          }
           startPoll();
         },
         pause: () => {
           currentTime = wrapper.currentTime;
           currentTimeAtMs = performance.now();
           paused = true;
+          playbackStarted = false;
           stopPoll();
           if (audioEngine === wrapper) latestLinuxSpectrum = null;
           invoke('linux_audio_pause', { slot: slotIndex }).catch(() => {});
@@ -10447,6 +10453,7 @@
           currentTime = 0;
           currentTimeAtMs = 0;
           metadataFired = false;
+          playbackStarted = false;
           srcReady = false;
           seeking = false;
           mediaError = null;
@@ -10473,7 +10480,7 @@
         get seeking() { return seeking; },
         get duration() { return Number.isFinite(duration) && duration > 0 ? duration : NaN; },
         get currentTime() {
-          if (!paused && !ended && !seeking && metadataFired && currentTimeAtMs > 0) {
+          if (!paused && !ended && !seeking && playbackStarted && currentTimeAtMs > 0) {
             const elapsed = Math.min(0.25, Math.max(0, (performance.now() - currentTimeAtMs) / 1000));
             const est = currentTime + elapsed * playbackRate;
             return Number.isFinite(duration) && duration > 0 ? Math.min(duration, est) : est;
@@ -10541,9 +10548,9 @@
           currentTimeAtMs = performance.now();
           metadataFired = Number.isFinite(duration) && duration > 0;
           if (metadataFired) target.dispatchEvent(new Event('loadedmetadata'));
+          playbackStarted = false;
           if (!paused && !ended) {
             target.dispatchEvent(new Event('play'));
-            if (metadataFired) target.dispatchEvent(new Event('playing'));
             startPoll();
           }
         },
@@ -15859,7 +15866,8 @@
     function requestStreamUrl(trackOrId, attempt = 0) {
       const baseKey = streamCacheKey(trackOrId);
       if (!baseKey) return Promise.reject(new Error('empty track id'));
-      const key = attempt > 0 ? `${baseKey}:retry:${attempt}` : baseKey;
+      // A lookup by ID alone cannot fall back to the title and artist.
+      const key = JSON.stringify([baseKey, attempt, typeof trackOrId === 'object']);
       const existing = streamRequests.get(key);
       if (existing) return existing;
       const pending = api.getStreamUrl(streamRequestPayload(trackOrId, attempt)).finally(() => {
@@ -15907,7 +15915,10 @@
 
     // Visible feedback while a stream is resolved (YouTube fallback can take a few seconds).
     let loadingTrackId = null;
+    let playbackStartTimer = null;
     function setPlayerLoading(on, customText = null) {
+      clearTimeout(playbackStartTimer);
+      playbackStartTimer = null;
       loadingTrackId = on ? currentlyPlayingTrackId : null;
       const el = document.getElementById('player-loading');
       if (el) {
@@ -16615,7 +16626,6 @@
         currentTrackIndex = index;
         const track = currentQueue[currentTrackIndex];
         if (!track) return;
-        if (!prepared && retryAttempt === 0) warmStreamUrl(track);
         if (isShuffle && track.id != null) shufflePlayedTrackIds.add(String(track.id));
         playerSessionTrack = track;
         OfflineLibrary.updateButtons();
@@ -16690,13 +16700,12 @@
         if (!track.id) return;
 
         setPlayerLoading(!prepared);
-        // Start the next lookup while the current track is resolving.
-        prefetchNextTrack(nextQueuedTrackIndex());
         let streamInfo = prepared?.url || (retryAttempt === 0 ? OfflineLibrary.localSource(track) || getCachedStreamUrl(track) : null);
         if (!streamInfo) {
           logD(`Loading track ${track.id}, attempt ${retryAttempt + 1}`);
           try {
             streamInfo = await requestStreamUrl(track, retryAttempt);
+            if (requestId !== currentPlayRequestId) return;
             if (streamInfo) cacheStreamUrl(track, streamInfo);
           } catch (resolveErr) {
             if (requestId !== currentPlayRequestId) return;
@@ -16723,8 +16732,17 @@
           return;
         }
 
+        if (!prepared) {
+          playbackStartTimer = setTimeout(() => {
+            if (requestId === currentPlayRequestId) {
+              handleTrackPlaybackFailure(track, 'startTimeout');
+            }
+          }, 12000);
+        }
+
         const handlePlaybackStart = () => {
           if (requestId !== currentPlayRequestId) return;
+          prefetchNextTrack(nextQueuedTrackIndex());
           if (pendingSessionSeek?.trackId === String(track.id)) {
             const seekTime = Number(pendingSessionSeek.time) || 0;
             if (seekTime > 0) {
@@ -16810,7 +16828,7 @@
           // by <audio>, so surface the problem instead of silently freezing.
           logD('HLS stream but Hls.js is not supported in this webview');
           notify('⚠️ HLS-поток не поддерживается этим движком', '❌');
-          handleTrackPlaybackFailure(track, 'hlsUnsupported', { noRetry: true });
+          handleTrackPlaybackFailure(track, 'hlsUnsupported');
         } else {
           audioEngine.src = streamUrl;
           audioEngine.play().then(handlePlaybackStart).catch(err => {
@@ -16840,6 +16858,8 @@
         if (!track || !track.id) return;
         if (currentlyPlayingTrackId && String(currentlyPlayingTrackId) !== String(track.id)) return;
 
+        clearTimeout(playbackStartTimer);
+        playbackStartTimer = null;
         const noRetry = !!(opts && opts.noRetry);
         const attempts = playbackFailures.get(track.id) || 0;
         logD(`playback failure #${attempts + 1} for track ${track.id} (${source})`);
@@ -21296,7 +21316,7 @@
           currentTrackIndex = 0;
           if (isShuffle) originalQueue = [...currentQueue];
           rememberWaveServedTracks(instantQueue);
-          const playback = playTrack(0, instantQueue, true);
+          void playTrack(0, instantQueue, true);
           syncWavePlayButton(true);
           updateQueueDrawer();
           renderWaveTrackList(options.animateRefresh);
@@ -21327,6 +21347,7 @@
               const targetAdd = Math.max(0, 18 - currentQueue.length);
               const extra = WaveEngine.blendDiscoveryWithFavorites(ranked, profile, targetMood, Math.max(8, targetAdd), {
                 seenIds: new Set(currentQueue.map(t => String(t.id))),
+                excludeIds: seenIds,
                 recentPlayedIds: buildWaveRecentSet(),
                 recentServedIds: buildWaveServedSet(),
                 recentSongKeys: buildWaveRecentSongKeys(currentQueue),
@@ -21350,11 +21371,13 @@
             }).catch(() => {});
           }
 
-          await playback;
           return;
         }
 
-        const { ranked } = await WaveEngine.collectWaveCandidates({
+        const refreshSongKeys = options.animateRefresh
+          ? WaveEngine.collectSongKeys(currentStationUrn === 'my_wave' ? currentQueue : [])
+          : null;
+        const { ranked, reusedHistory } = await WaveEngine.collectWaveCandidates({
           profile,
           mood: targetMood,
           cursor,
@@ -21366,51 +21389,23 @@
           recentServedIds,
           recentSongKeys,
           dislikes,
-          timeoutMs: 2200
+          refreshSongKeys,
+          timeoutMs: 3200
         });
 
         if (isCancelled()) return;
 
         const queueLimit = targetMood === 'favorites' ? 18 : 16;
-        let finalQueue = WaveEngine.blendDiscoveryWithFavorites(ranked, profile, targetMood, queueLimit, {
+        const finalQueue = WaveEngine.blendDiscoveryWithFavorites(ranked, profile, targetMood, queueLimit, {
           seenIds,
           excludeIds: seenIds,
-          recentPlayedIds,
+          recentPlayedIds: reusedHistory ? seenIds : recentPlayedIds,
           recentServedIds,
-          recentSongKeys,
+          recentSongKeys: reusedHistory ? refreshSongKeys : recentSongKeys,
           cursor,
           salt,
           dislikes
         });
-
-        // Retry with older recommendations while still excluding the current queue.
-        if (!finalQueue.length && excludeIds.length) {
-          const retryCursor = waveSeedCursor++;
-          const retry = await WaveEngine.collectWaveCandidates({
-            profile,
-            mood: targetMood,
-            cursor: retryCursor,
-            salt,
-            api,
-            cache: waveCandidateCache,
-            seenIds,
-            recentPlayedIds,
-            recentSongKeys,
-            recentServedIds: new Set(),
-            dislikes,
-            timeoutMs: 2800
-          });
-          if (isCancelled()) return;
-          finalQueue = WaveEngine.blendDiscoveryWithFavorites(retry.ranked, profile, targetMood, queueLimit, {
-            seenIds,
-            excludeIds: seenIds,
-            recentPlayedIds,
-            recentSongKeys,
-            cursor: retryCursor,
-            salt,
-            dislikes
-          });
-        }
 
         if (!finalQueue.length) {
           const message = targetMood === 'new'
@@ -21425,13 +21420,12 @@
         currentTrackIndex = 0;
         if (isShuffle) originalQueue = [...currentQueue];
         rememberWaveServedTracks(finalQueue);
-        const playback = playTrack(0, finalQueue, true);
+        void playTrack(0, finalQueue, true);
         syncWavePlayButton(true);
         updateQueueDrawer();
         renderWaveTrackList(options.animateRefresh);
         saveSessionState();
         checkWaveReplenish();
-        await playback;
       } catch (err) {
         console.warn('startWave error:', err);
         if (typeof logD === 'function') logD('startWave error: ' + (err?.stack || err?.message || err));
@@ -29642,7 +29636,7 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
       const sampledTime = (audioEngine.currentTime || 0) + (playing ? LYRICS_RENDER_LEAD_S : 0);
       const correction = lastLyricsTime === null ? 0 : lastLyricsTime - sampledTime;
       // Small backward clock corrections must not make a word or a line flash twice.
-      const time = correction > 0 && correction < 0.25 && !audioEngine.seeking ? lastLyricsTime : sampledTime;
+      const time = playing && correction > 0 && correction < 0.25 ? lastLyricsTime : sampledTime;
       lastLyricsTime = time;
       const lineIndex = findLyricIndexBinary(currentParsedLyrics, time);
       const lines = cachedLyricLineEls;
@@ -30022,6 +30016,9 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
     onPlaybackAudio('playing', refreshLyricsSync);
     onPlaybackAudio('pause', refreshLyricsSync);
     onPlaybackAudio('ratechange', refreshLyricsSync);
+    onPlaybackAudio('timeupdate', () => {
+      if (currentParsedLyrics.length && isImmersiveKaraokeOpen()) refreshLyricsSync();
+    });
     document.addEventListener('visibilitychange', refreshLyricsSync);
     onPlaybackAudio('seeking', () => {
       lastLyricsTime = null;
@@ -30866,6 +30863,7 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
       });
       container.replaceChildren(rows);
       cachedLyricLineEls = lineEls;
+      lastLyricsTime = null;
       activeLyricIndex = -1;
       activeLyricWordIndex = -1;
       refreshLyricsSync();

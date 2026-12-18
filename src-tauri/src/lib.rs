@@ -299,7 +299,12 @@ fn log_debug(msg: String) {
 #[tauri::command]
 async fn get_stream_url(track_id: Value, state: State<'_, AppState>) -> Result<String, String> {
     let started = std::time::Instant::now();
-    let res = state.sc.resolve_stream_url(track_id).await;
+    let res = tokio::time::timeout(
+        std::time::Duration::from_secs(35),
+        state.sc.resolve_stream_url(track_id),
+    )
+    .await
+    .unwrap_or_else(|_| Err("Превышено время ожидания аудиопотока".to_string()));
     match &res {
         Ok(_) => log_debug(format!("[Rust] get_stream_url succeeded in {}ms", started.elapsed().as_millis())),
         Err(err) => log_debug(format!("[Rust] get_stream_url failed in {}ms: {}", started.elapsed().as_millis(), err)),

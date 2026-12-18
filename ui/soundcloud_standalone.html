@@ -22028,7 +22028,7 @@
           currentTrackIndex = 0;
           if (isShuffle) originalQueue = [...currentQueue];
           rememberWaveServedTracks(instantQueue);
-          const playback = playTrack(0, instantQueue, true);
+          void playTrack(0, instantQueue, true);
           syncWavePlayButton(true);
           updateQueueDrawer();
           renderWaveTrackList(options.animateRefresh);
@@ -22057,6 +22057,7 @@
               const targetAdd = Math.max(0, 18 - currentQueue.length);
               const extra = WaveEngine.blendDiscoveryWithFavorites(ranked, profile, targetMood, Math.max(8, targetAdd), {
                 seenIds: new Set(currentQueue.map(t => String(t.id))),
+                excludeIds: seenIds,
                 recentPlayedIds: buildWaveRecentSet(),
                 recentServedIds: buildWaveServedSet(),
                 recentSongKeys: buildWaveRecentSongKeys(currentQueue),
@@ -22079,11 +22080,13 @@
             }).catch(() => {});
           }
 
-          await playback;
           return;
         }
 
-        const { ranked } = await WaveEngine.collectWaveCandidates({
+        const refreshSongKeys = options.animateRefresh
+          ? WaveEngine.collectSongKeys(currentStationUrn === 'my_wave' ? currentQueue : [])
+          : null;
+        const { ranked, reusedHistory } = await WaveEngine.collectWaveCandidates({
           profile,
           mood: targetMood,
           cursor,
@@ -22094,47 +22097,22 @@
           recentPlayedIds,
           recentServedIds,
           recentSongKeys,
-          timeoutMs: 2200
+          refreshSongKeys,
+          timeoutMs: 3200
         });
 
         if (isCancelled()) return;
 
         const queueLimit = targetMood === 'favorites' ? 18 : 16;
-        let finalQueue = WaveEngine.blendDiscoveryWithFavorites(ranked, profile, targetMood, queueLimit, {
+        const finalQueue = WaveEngine.blendDiscoveryWithFavorites(ranked, profile, targetMood, queueLimit, {
           seenIds,
           excludeIds: seenIds,
-          recentPlayedIds,
+          recentPlayedIds: reusedHistory ? seenIds : recentPlayedIds,
           recentServedIds,
-          recentSongKeys,
+          recentSongKeys: reusedHistory ? refreshSongKeys : recentSongKeys,
           cursor,
           salt
         });
-
-        if (!finalQueue.length && excludeIds.length) {
-          const retryCursor = waveSeedCursor++;
-          const retry = await WaveEngine.collectWaveCandidates({
-            profile,
-            mood: targetMood,
-            cursor: retryCursor,
-            salt,
-            api,
-            cache: waveCandidateCache,
-            seenIds,
-            recentPlayedIds,
-            recentSongKeys,
-            recentServedIds: new Set(),
-            timeoutMs: 2800
-          });
-          if (isCancelled()) return;
-          finalQueue = WaveEngine.blendDiscoveryWithFavorites(retry.ranked, profile, targetMood, queueLimit, {
-            seenIds,
-            excludeIds: seenIds,
-            recentPlayedIds,
-            recentSongKeys,
-            cursor: retryCursor,
-            salt
-          });
-        }
 
         if (!finalQueue.length) {
           const message = targetMood === 'new'
@@ -22149,13 +22127,12 @@
         currentTrackIndex = 0;
         if (isShuffle) originalQueue = [...currentQueue];
         rememberWaveServedTracks(finalQueue);
-        const playback = playTrack(0, finalQueue, true);
+        void playTrack(0, finalQueue, true);
         syncWavePlayButton(true);
         updateQueueDrawer();
         renderWaveTrackList(options.animateRefresh);
         saveSessionState();
         checkWaveReplenish();
-        await playback;
       } catch (err) {
         console.warn('startWave error:', err);
         if (typeof logD === 'function') logD('startWave error: ' + (err?.stack || err?.message || err));

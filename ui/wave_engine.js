@@ -1261,7 +1261,8 @@
     const isReplenish = Boolean(options.isReplenish);
     const allowCycle = options.allowCycle !== undefined ? Boolean(options.allowCycle) : !isReplenish;
 
-    const rawLiked = (profile?.likedTracks || []).filter(track => !isDislikedTrack(track, options.dislikes));
+    const rawLiked = (profile?.likedTracks || []).filter(track =>
+      !excludeIds.has(String(track?.id)) && !isDislikedTrack(track, options.dislikes));
     const fullLiked = rawLiked.filter(t => t && t.id != null && !isAiSlopTrack(t));
     const liked = fullLiked.length ? fullLiked : rawLiked.filter(t => t && t.id != null && !isAiSlopTrack(t, { allowShort: true }));
     if (!liked.length) return [];
@@ -1873,6 +1874,7 @@
     isReplenish = false,
     maxQueueSeeds,
     dislikes = null,
+    refreshSongKeys = null,
     timeoutMs = 3200
   }) {
     const target = normalizeWaveMood(mood);
@@ -1948,7 +1950,8 @@
       })())
     ];
 
-    await raceWithTimeout(primaryTasks, timeoutMs);
+    const deadline = Date.now() + timeoutMs;
+    await raceWithTimeout(primaryTasks, refreshSongKeys ? Math.min(2200, timeoutMs) : timeoutMs);
 
     const rankOpts = {
       seenIds,
@@ -2065,7 +2068,8 @@
       }
 
       if (expansionTasks.length) {
-        await raceWithTimeout(expansionTasks, Math.min(1800, timeoutMs));
+        const expansionBudget = refreshSongKeys ? Math.max(0, deadline - Date.now()) : timeoutMs;
+        await raceWithTimeout(expansionTasks, Math.min(1800, expansionBudget));
         ranked = rankWaveCandidates(candidateMap, profile, target, rankOpts);
       }
     }
@@ -2108,7 +2112,20 @@
       ranked.push(...softRanked);
     }
 
-    return { seeds, ranked, candidateMap };
+    // A refresh can reuse older recommendations when history exhausts the pool.
+    // Keep the current queue and alternate versions of its songs excluded.
+    const reusedHistory = !ranked.length && refreshSongKeys !== null;
+    if (reusedHistory) {
+      ranked = rankWaveCandidates(candidateMap, profile, target, {
+        ...rankOpts,
+        recentPlayedIds: seenIds,
+        recentSongKeys: new Set([...likedSongKeys, ...refreshSongKeys]),
+        strictMood: false,
+        excludeServed: false,
+        allowLowEngagement: true
+      });
+    }
+    return { seeds, ranked, candidateMap, reusedHistory };
   }
 
   function buildTrackRadioQueries(baseTrack, hopSeeds = [], cursor = 0, salt = 0) {
@@ -2480,6 +2497,7 @@
 
     return blendDiscoveryWithFavorites(ranked, profile, target, limit, {
       seenIds,
+      excludeIds: seenIds,
       recentPlayedIds,
       recentServedIds,
       recentSongKeys,

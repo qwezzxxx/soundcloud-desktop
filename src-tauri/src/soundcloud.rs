@@ -4156,6 +4156,8 @@ impl SoundCloudClient {
         let session_auth = self.auth_header(&cfg);
         let mut auth = session_auth.as_deref();
         let mut last_err = "No track found".to_string();
+        let mut fallback_track = (opt_title, opt_artist, _opt_duration);
+
 
         if !id_str.is_empty() && id_str.chars().all(|c| c.is_ascii_digit()) {
             while let Some(cid) = client_ids.pop_front() {
@@ -4233,6 +4235,7 @@ impl SoundCloudClient {
 
 
 
+                let mut stream_auth_failed = false;
                 if !is_restricted {
 
 
@@ -4261,86 +4264,18 @@ impl SoundCloudClient {
 
 
 
-                        let mut unencrypted_candidates = Vec::new();
-
-
-
-                        for tc in transcodings {
-
-
-
-                            let proto = tc.get("format").and_then(|f| f.get("protocol")).and_then(|p| p.as_str()).unwrap_or("");
-
-
-
-                            if proto == "progressive" && !proto.contains("encrypted") {
-
-
-
-                                unencrypted_candidates.push(tc);
-
-
-
-                            }
-
-
-
-                        }
-
-
-
-                        for tc in transcodings {
-
-
-
-                            let proto = tc.get("format").and_then(|f| f.get("protocol")).and_then(|p| p.as_str()).unwrap_or("");
-
-
-
-                            if proto == "hls" && !proto.contains("encrypted") {
-
-
-
-                                unencrypted_candidates.push(tc);
-
-
-
-                            }
-
-
-
-                        }
-
-
-
-                        for tc in transcodings {
-
-
-
-                            let proto = tc.get("format").and_then(|f| f.get("protocol")).and_then(|p| p.as_str()).unwrap_or("");
-
-
-
-                            if !proto.contains("encrypted") && proto != "progressive" && proto != "hls" {
-
-
-
-                                unencrypted_candidates.push(tc);
-
-
-
-                            }
-
-
-
-                        }
-
-
-
-
-
-
-
+                        let mut unencrypted_candidates: Vec<_> = transcodings
+                            .iter()
+                            .filter(|tc| {
+                                !tc["format"]["protocol"].as_str().unwrap_or("").contains("encrypted")
+                                    && tc["snipped"].as_bool() != Some(true)
+                            })
+                            .collect();
+                        unencrypted_candidates.sort_by_key(|tc| match tc["format"]["protocol"].as_str() {
+                            Some("progressive") => 0,
+                            Some("hls") => 1,
+                            _ => 2,
+                        });
                         if attempt == 1 && unencrypted_candidates.len() > 1 {
                             let primary_mime = unencrypted_candidates[0]
                                 .get("format")
@@ -4403,6 +4338,7 @@ impl SoundCloudClient {
                                     if s_res.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
                                         return Err("SoundCloud: слишком много запросов к аудиопотоку (HTTP 429)".to_string());
                                     }
+                                    stream_auth_failed |= matches!(s_res.status().as_u16(), 401 | 403);
                                     if s_res.status().is_success() {
 
 
@@ -4411,7 +4347,7 @@ impl SoundCloudClient {
 
 
 
-                                            if let Some(audio_url) = s_json.get("url").and_then(|v| v.as_str()) {
+                                            if let Some(audio_url) = s_json["url"].as_str().filter(|url| !url.is_empty()) {
 
 
 
@@ -4455,37 +4391,35 @@ impl SoundCloudClient {
 
 
 
-                // If track is DRM protected or transcodings failed, fallback to verified official YouTube audio
-                let track_title = track.get("title").and_then(|v| v.as_str()).or(opt_title.as_deref()).unwrap_or("");
-                let track_artist = track.get("user").and_then(|u| u.get("username")).and_then(|v| v.as_str()).or(opt_artist.as_deref()).unwrap_or("");
-                let track_dur = track.get("duration").and_then(|v| v.as_u64()).or(_opt_duration).unwrap_or(0);
-
-                if !track_title.is_empty() {
-                    if let Some(yt_stream) = self.resolve_official_youtube_stream(track_artist, track_title, track_dur).await {
-                        return Ok(yt_stream);
+                if let Some(title) = track["title"].as_str().filter(|title| !title.is_empty()) {
+                    fallback_track.0 = Some(title.to_owned());
+                }
+                if let Some(artist) = track["user"]["username"].as_str().filter(|artist| !artist.is_empty()) {
+                    fallback_track.1 = Some(artist.to_owned());
+                }
+                fallback_track.2 = track["duration"].as_u64().or(fallback_track.2);
+                last_err = "нет доступного полного потока".to_string();
+                if !stream_auth_failed {
+                    break;
+                }
+                if !refreshed_client_id {
+                    refreshed_client_id = true;
+                    if let Some(id) = self.refresh_dynamic_client_id().await {
+                        if id != cid && !client_ids.contains(&id) {
+                            client_ids.push_front(id);
+                        }
                     }
                 }
-
-                last_err = "Не удалось получить аудиопоток SoundCloud или резервную запись".to_string();
-
-
-
             }
-
-
-
         }
-
-
-
-
-
-
-
-        if let Some(ref t) = opt_title {
-            let a = opt_artist.as_deref().unwrap_or("");
-            if let Some(yt_stream) = self.resolve_official_youtube_stream(a, t, _opt_duration.unwrap_or(0)).await {
-                return Ok(yt_stream);
+        let (title, artist, duration) = fallback_track;
+        if let Some(title) = title.filter(|title| !title.is_empty()) {
+            if let Some(stream) = self.resolve_official_youtube_stream(
+                artist.as_deref().unwrap_or(""),
+                &title,
+                duration.unwrap_or(0),
+            ).await {
+                return Ok(stream);
             }
         }
 
