@@ -93,21 +93,40 @@
   max-width: 39vw;
 }
 #wave-main-btn {
+  position: relative;
   display: grid;
   place-items: center;
   flex: none;
   width: clamp(52px, 5.2vw, 68px);
   aspect-ratio: 1;
   border-radius: 50%;
-  background: var(--radio-ink);
-  box-shadow: 0 0 0 5px var(--wave-line), 0 5px 16px #0002;
+  background: linear-gradient(155deg, var(--radio-ink) 25%,
+    color-mix(in srgb, var(--radio-ink) 84%, var(--radio-tip)));
+  box-shadow: inset 0 1px 1px #fff5, 0 4px 14px #0003;
   transition: transform .18s;
 }
-#wave-main-btn svg { width: 42%; fill: var(--radio-base); }
+#wave-main-btn::before {
+  content: "";
+  position: absolute;
+  inset: -6px;
+  border-radius: inherit;
+  border: 1px solid color-mix(in srgb, var(--radio-ink) 42%, transparent);
+  box-shadow: inset 0 0 0 5px var(--wave-line);
+  pointer-events: none;
+}
+#wave-main-btn svg { width: 44%; fill: var(--radio-base); }
 #wave-pause-svg, .is-live #wave-play-svg { display: none; }
 .is-live #wave-pause-svg { display: block; }
 #wave-main-btn:hover { transform: scale(1.06); }
 #wave-main-btn:active { transform: scale(.96); }
+#tab-wave .wave-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
 #tab-wave #wave-mood-container {
   display: flex;
   width: fit-content;
@@ -115,7 +134,6 @@
   flex-wrap: wrap;
   gap: 2px;
   padding: 3px;
-  margin-top: 12px;
   border-radius: 12px;
   background: var(--wave-surface);
   box-shadow: inset 0 0 0 1px var(--wave-line);
@@ -160,7 +178,7 @@
 }
 #tab-wave button:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
 #tab-wave #wave-main-btn:focus-visible { outline-color: var(--radio-ink); }
-#tab-wave #wave-mood-container + div { margin-top: 18px; }
+#tab-wave .wave-feed { margin-top: 10px; }
 #wave-feed-title { color: var(--wave-ink); font-size: 18px; font-weight: 730; letter-spacing: -.03em; }
 #tab-wave #wave-queue-count {
   padding: 2px 8px;
@@ -178,7 +196,7 @@
 #tab-wave #wave-track-list {
   padding-top: 6px;
   border-top: 1px solid var(--wave-line);
-  margin-top: 10px;
+  margin-top: 7px;
 }
 #wave-track-list .wave-track-item {
   margin: 0;
@@ -198,11 +216,12 @@
   font-size: 12px;
 }
 #wave-track-list .font-mono { font-family: inherit; font-variant-numeric: tabular-nums; }
+@media (max-width: 1030px) {
+  #tab-wave :is(.wave-mood-chip, .wave-feed-action) { padding-inline: 6px; gap: 4px; }
+}
 @media (max-width: 1000px) {
-  #tab-wave .wave-mood-chip { padding-inline: 8px; gap: 5px; }
   #wave-card-desc { font-size: 13px; }
 }
 @media (max-height: 660px) {
   #wave-hero-card { min-height: 130px; padding-block: 16px; }
-  #tab-wave #wave-mood-container + div { margin-top: 16px; }
 }
