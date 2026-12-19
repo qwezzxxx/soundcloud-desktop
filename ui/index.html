@@ -19854,13 +19854,15 @@
     let waveBass = 0;
     let waveBaseline = 0;
     let waveTarget = 0;
+    let waveHit = 0;
+    let waveLift = 0;
     let waveFlow = 0;
     let waveLastFrame = 0;
 
     // A travelling ribbon. Adjacent quadratic segments share a tangent at
     // their midpoint, so peaks move continuously even between audio samples.
     function drawWaveLines() {
-      const height = 37 + 54 * waveBass;
+      const height = 37 + 54 * waveBass + 7 * waveLift;
       const twist = Math.sin(wavePhase * .42);
       for (let i = 0; i <= 32; i++) {
         const strand = i / 16 - 1;
@@ -19876,10 +19878,13 @@
           const phase = x * .014 - wavePhase;
           const offset = strand * (1.05 + .32 * Math.sin(x * .008 + twist));
           const envelope = .28 + .72 * Math.sin(x * .0028);
-          const y = 100 + height * envelope * (
+          const displacement = envelope * (
             .83 * Math.sin(phase + offset) +
             .17 * Math.sin(phase * 1.65 - strand + twist)
           );
+          // Expand the shoulders of strong peaks, easing off near the banner edges.
+          const gain = 1 + .48 * waveLift * (1 - displacement * displacement);
+          const y = 100 + height * displacement * gain;
           if (x === -40) d = `M-40 ${y.toFixed(2)}`;
           else d += ` Q${x - 40} ${previous.toFixed(2)} ${x - 20} ${((previous + y) / 2).toFixed(2)}`;
           previous = y;
@@ -19890,7 +19895,7 @@
 
     function resetWaveMotion() {
       // Freeze the current shape on pause. Keep the phase for seamless resume.
-      waveLastFrame = waveBaseline = waveTarget = waveFlow = 0;
+      waveLastFrame = waveBaseline = waveTarget = waveFlow = waveHit = 0;
     }
 
     // Isolate kick attacks above the recent low end, independent of vocals.
@@ -19900,6 +19905,10 @@
       // Boost quieter bass hits while preserving headroom near the peak.
       const drive = Math.min(1, .52 * low * low + 3.8 * attack);
       waveTarget = drive * (1.9 - .9 * drive);
+      // The main envelope saturates early. Keep a separate transient for loud kicks.
+      const strength = Math.max(0, Math.min(1, (low - .55) / .4));
+      const hit = strength * strength * (3 - 2 * strength) * Math.min(1, attack * 6);
+      waveHit = Math.max(hit, waveHit * Math.exp(-dt / .12));
       waveFlow = Math.min(1, bands.reduce((sum, band) => sum + band.level, 0) * .55);
     }
 
@@ -19909,10 +19918,11 @@
       if (waveLastFrame && now - waveLastFrame < 8) return;
       const dt = waveLastFrame ? Math.min(.05, (now - waveLastFrame) / 1000) : 1 / 60;
       waveLastFrame = now;
-      if (waveFlow < .01 && waveBass < .001 && waveTarget < .001) return;
+      if (waveFlow < .01 && waveBass < .001 && waveTarget < .001 && waveLift < .001 && waveHit < .001) return;
       // Fast rise, long release. Bass controls height, not abrupt changes of speed.
       const response = waveTarget > waveBass ? .031 : .17;
       waveBass += (waveTarget - waveBass) * (1 - Math.exp(-dt / response));
+      waveLift += (waveHit - waveLift) * (1 - Math.exp(-dt / .055));
       wavePhase += dt * (1.65 + .65 * waveBass) * Math.min(1, waveFlow * 3);
       drawWaveLines();
     }
