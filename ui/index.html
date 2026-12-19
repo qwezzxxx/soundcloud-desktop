@@ -10193,7 +10193,7 @@
     var waveActiveMood = null;
     var isWaveStarting = false;
     var lastNonWavePlayRequestId = 0;
-    const waveSelectionVersion = 4;
+    const waveSelectionVersion = 5;
     var wavePlayedIds = new Set();
     var isWaveLoadingMore = false;
     window.isWaveActive = false;
@@ -15383,6 +15383,8 @@
         duration: t.duration,
         duration_ms: t.duration_ms,
         permalink_url: t.permalink_url,
+        ...(t.genre ? { genre: t.genre } : {}),
+        ...(t.tag_list ? { tag_list: t.tag_list } : {}),
         ...(t.liked !== undefined ? { liked: t.liked } : {}),
         ...(t.provider ? { provider: t.provider } : {})
       };
@@ -19913,7 +19915,7 @@
       if (isWaveStarting && waveCurrentMood === targetMood) return;
       const sectionChanged = Boolean(waveActiveMood && waveActiveMood !== targetMood);
       const incompatible = ['sad', 'calm', 'energetic'].includes(targetMood)
-        && WaveEngine.waveMoodFit(currentQueue?.[currentTrackIndex], targetMood) < 0;
+        && !WaveEngine.matchesWaveMood(currentQueue?.[currentTrackIndex], targetMood);
       if (!isWaveActive || currentStationUrn !== "my_wave" || !currentQueue || currentQueue.length === 0 || sectionChanged || incompatible) {
         await startWave(targetMood);
       } else {
@@ -20814,6 +20816,11 @@
           isWaveStarting = false;
           const hasActiveWave = isWaveActive && currentStationUrn === 'my_wave';
           waveDesiredActive = Boolean(hasActiveWave);
+          if (hasActiveWave && waveActiveMood && waveActiveMood !== targetMood) {
+            // A failed switch leaves the previous queue playing.
+            waveCurrentMood = window.waveCurrentMood = waveActiveMood;
+            updateWaveTheme(currentThemeKey);
+          }
           syncWavePlayButton(Boolean(isPlaying && hasActiveWave));
           renderWaveTrackList();
         }

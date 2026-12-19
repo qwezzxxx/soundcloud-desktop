@@ -35,21 +35,21 @@
   const AI_ARTIST_RE = /^(?:suno|udio|ai[-_](?:music|cover|song|track|gen|bot|slop|band|artist)|.*[ _-]suno$|.*[ _-]udio$|suno[ _-].*|udio[ _-].*|ai\s*covers?|нейромузык.*|нейрокавер.*)/iu;
   const AI_HANDLE_RE = /(?:^|[-_])(?:suno|udio|aicover|aimusic|aigen|нейро)(?:$|[-_0-9])/iu;
 
-  const SAD_STRONG_RE = /(?:^| )(?:sad(?:core|rap|ness)?|sorrow|melanchol(?:y|ic|ia)|emo|midwest emo|depress(?:ed|ing|ion|ive)?|heartbrok(?:en|e)|heartbreak|heartache|breakup|lonely|loneliness|solitude|despair|tears|teardrop\w*|crying|cry|miss you|grief|grieving|miserable|regret|gloom|slowcore|restless dreams|bittersweet|suffering|dsbm|doomer|груст\p{L}*|печал\p{L}*|тоск\p{L}*|меланхол\p{L}*|одинок\p{L}*|слез\p{L}*|разбит\p{L}*|угаса\p{L}*|пустот\p{L}*|депресс\p{L}*|ностальг\p{L}*|апати\p{L}*|тлен|безнадег\p{L}*|скуча\p{L}*|проща\p{L}*|разлук\p{L}*|воспоминан\p{L}*)(?: |$)/u;
+  const SAD_STRONG_RE = /(?:^| )(?:sad(?:core|rap|ness|song|songs|vibes)?|emotrap|emorap|sorrow|melanchol(?:y|ic|ia)|emo|midwest emo|depress(?:ed|ing|ion|ive)?|heartbrok(?:en|e)|heartbreak|heartache|breakup|lonely|loneliness|solitude|despair|tears|teardrop\w*|crying|cry|miss you|grief|grieving|miserable|regret|gloom|slowcore|restless dreams|bittersweet|suffering|dsbm|doomer|груст\p{L}*|печал\p{L}*|тоск\p{L}*|меланхол\p{L}*|одинок\p{L}*|слез\p{L}*|разбит\p{L}*|угаса\p{L}*|пустот\p{L}*|депресс\p{L}*|ностальг\p{L}*|апати\p{L}*|расставан\p{L}*|одиночеств\p{L}*|тлен|безнадег\p{L}*|скуча\p{L}*|проща\p{L}*|разлук\p{L}*|воспоминан\p{L}*)(?: |$)/u;
   const SAD_TITLE_RE = /(?:^| )(?:alone|broken|hurt|pain|empty|emptiness|numb|dead inside|боль|ранен\p{L}*|погиб\p{L}*)(?: |$)/u;
   const SAD_SOFT_RE = /(?:^| )(?:shoegaze|post ?punk|witch ?house|darkwave|coldwave|пост ?панк|лирик\p{L}*|душевн\p{L}*|думер\p{L}*|мрак|холод\p{L}*|осен\p{L}*|дожд\p{L}*|тишин\p{L}*|ноч\p{L}*)(?: |$)/u;
 
   const CALM_STRONG_RE = /(?:^| )(?:calm|relax(?:ing|ation)?|peaceful|ambient|chill(?:hop|out|wave)?|downtempo|lofi|lo fi|smooth jazz|jazz|soul|sleep|soft|gentle|quiet|serene|meditat\p{L}*|study|rain|dream pop|bedroom pop|ethereal|acoustic|piano|instrumental|vaporwave|trip hop|bossa|folk|classical|спокой\p{L}*|расслаб\p{L}*|уют\p{L}*|тихо|тишин\p{L}*|сон|медляк\p{L}*|атмосфер\p{L}*|лампов\p{L}*)(?: |$)/u;
   const CALM_SOFT_RE = /(?:^| )(?:slowed|reverb|slow|night|ноч\p{L}*)(?: |$)/u;
 
-  const ENERGETIC_HARD_RE = /(?:^| )(?:phonk|drift phonk|brazilian phonk|funk carioca|memphis|dnb|drum and bass|breakcore|lolicore|hardcore|hardstyle|hardbass|харбас|rave|techno|trance|edm|bass house|tech house|slap house|big room|rage|drill|hoodtrap|trap metal|hyperpop|glitchcore|jumpstyle|dubstep|riddim|cyberpunk|synthwave|metal|punk|pop punk|jersey club|sped up|speed up|nightcore|boosted|bass boosted|distortion|banger|workout|gym|бодр\p{L}*|энерг\p{L}*|кач\p{L}*|качает|драйв\p{L}*|рейв\p{L}*|разгон\p{L}*|басс\p{L}*|агрессив\p{L}*|клубняк\p{L}*|в машину|для машины|для зала)(?: |$)/u;
-  const ENERGETIC_SOFT_RE = /(?:^| )(?:dance|club|party|house|electro|rock|fast|hype|energy|fitness|running|дискотек\p{L}*|бас)(?: |$)/u;
-  const HAPPY_RE = /(?:^| )(?:happy|upbeat|uplifting|joyful|cheerful|feel good|good vibes|positive|smile|sunny|sunshine|summer|disco|funk|funky|afrobeat|reggaeton|dancehall|tropical|bounce|groovy|groove|весел\p{L}*|радост\p{L}*|позитив\p{L}*|улыб\p{L}*|праздник\p{L}*|туса|тусов\p{L}*|вечеринк\p{L}*|кайф\p{L}*|танц\p{L}*|диско\p{L}*|солн\p{L}*|летн\p{L}*|лето)(?: |$)/u;
+  const ENERGETIC_HARD_RE = /(?:^| )(?:phonk|фонк|драм энд бейс|днб|техно|хардстайл|хардкор|спидап|ускоренн\p{L}*|drift phonk|brazilian phonk|funk carioca|memphis|dnb|drum and bass|breakcore|lolicore|hardcore|hardstyle|hardbass|харбас|rave|techno|trance|edm|bass house|tech house|slap house|big room|rage|drill|hoodtrap|trap metal|hyperpop|glitchcore|jumpstyle|dubstep|riddim|cyberpunk|synthwave|metal|punk|pop punk|jersey club|sped ?up|speed ?up|nightcore|boosted|bass boosted|distortion|banger|workout|gym|бодр\p{L}*|энерг\p{L}*|кач\p{L}*|качает|драйв\p{L}*|рейв\p{L}*|разгон\p{L}*|басс\p{L}*|агрессив\p{L}*|клубняк\p{L}*|в машину|для машины|для зала)(?: |$)/u;
+  const ENERGETIC_SOFT_RE = /(?:^| )(?:dance(?:pop|core)?|eurodance|clubmix|slaphouse|dancefloor|popdance|club|party|house|electro|rock|fast|hype|energy|fitness|running|дискотек\p{L}*|бас)(?: |$)/u;
+  const HAPPY_RE = /(?:^| )(?:happy|upbeat|uplifting|joyful|cheerful|feel ?good|good ?vibes|positive|festive|celebration|fun|party|пати|бодряк|зажигательн\p{L}*|задорн\p{L}*|угар\p{L}*|прикол\p{L}*|юмор|денс|дэнс|smile|sunny|sunshine|summer|disco|funk|funky|afrobeat|reggaeton|dancehall|tropical|bounce|groovy|groove|весел\p{L}*|радост\p{L}*|позитив\p{L}*|улыб\p{L}*|праздник\p{L}*|туса|тусов\p{L}*|вечеринк\p{L}*|кайф\p{L}*|танц\p{L}*|диско\p{L}*|солн\p{L}*|летн\p{L}*|лето)(?: |$)/u;
 
   const FALLBACK_MOOD_QUERIES = {
     energetic: ['drum and bass', 'phonk', 'electronic dance', 'breakcore', 'hyperpop'],
     calm: ['ambient chill', 'lofi chillhop', 'dream pop', 'acoustic indie', 'chillout'],
-    sad: ['midwest emo', 'sad indie', 'emo rap', 'slowcore', 'melancholy acoustic'],
+    sad: ['slowcore', 'sad indie', 'melancholy acoustic', 'sad emo rap', 'melancholic shoegaze'],
     new: ['indie electronic', 'underground hip hop', 'alternative', 'new wave'],
     all: ['electronic', 'indie alternative', 'hip hop', 'dream pop']
   };
@@ -319,6 +319,11 @@
     return maxCount;
   }
 
+  // Compound genres should not inherit the energy of "punk", "house" or "rock".
+  function energyText(text) {
+    return text.replace(/\b(?:post[ -]?punk|witch house|indie rock|soft rock|slow rock|emo rock|post rock)\b/g, ' ');
+  }
+
   function analyzeTrackMood(track) {
     if (!track || isAiSlopTrack(track, { allowShort: true })) {
       return { energetic: 0, calm: 0, sad: 0, happy: 0, hardEnergetic: false, primary: '' };
@@ -328,7 +333,7 @@
     const tags = parseTrackTags(track.tag_list);
     const title = waveMetadataText(track.title);
     const descSnippet = waveMetadataText(String(track.description || '').slice(0, 220));
-    const structured = [genre, ...tags].filter(Boolean).join(' ');
+    const structured = [waveMetadataText(genre), ...tags].filter(Boolean).join(' ');
     const combined = [structured, title, descSnippet].filter(Boolean).join(' ');
 
     let energetic = 0;
@@ -348,15 +353,17 @@
     else if (CALM_STRONG_RE.test(combined)) calm += 1.5;
     if (CALM_SOFT_RE.test(combined)) calm += 0.8;
 
-    if (ENERGETIC_HARD_RE.test(structured)) {
+    const styleEnergy = energyText(structured);
+    const titleEnergy = energyText(title);
+    if (ENERGETIC_HARD_RE.test(styleEnergy)) {
       energetic += 2;
       hardEnergetic = true;
-    } else if (ENERGETIC_HARD_RE.test(combined)) {
+    } else if (ENERGETIC_HARD_RE.test(energyText(combined))) {
       energetic += 1.8;
       hardEnergetic = true;
     }
-    if (ENERGETIC_SOFT_RE.test(structured)) energetic += 1.5;
-    else if (ENERGETIC_SOFT_RE.test(title)) energetic += 0.8;
+    if (ENERGETIC_SOFT_RE.test(styleEnergy)) energetic += 1.5;
+    else if (ENERGETIC_SOFT_RE.test(titleEnergy)) energetic += 0.8;
 
     if (HAPPY_RE.test(structured)) happy += 2;
     else if (HAPPY_RE.test(combined)) happy += 1.5;
@@ -406,6 +413,8 @@
     if (target === 'sad') {
       if (hardEnergetic || happy >= 0.8 || energetic >= 0.8) return -1;
       if (sad >= 2) return 2;
+      // A subdued genre plus acoustic/ambient cues is stronger than a vague title.
+      if (sad >= 0.5 && calm >= 1 && SAD_SOFT_RE.test(waveMetadataText(track.genre))) return 1;
       if (sad >= 1) return 1;
       if (sad >= 0.5 && calm >= 1) return 0.75;
       return 0;
@@ -689,12 +698,11 @@
 
     const targeted = target === 'energetic' || target === 'calm' || target === 'sad';
     const basePool = isFavorites && seedLikes.length ? seedLikes : pool;
-    const compatiblePool = basePool.filter(t => !isAiSlopTrack(t) && waveMoodFit(t, target) >= 0);
-    const moodMatchedPool = targeted ? compatiblePool.filter(t => waveMoodFit(t, target) > 0) : [];
-    const preferredPool = moodMatchedPool.length >= 1 ? moodMatchedPool : compatiblePool;
-    const nonSlopPool = preferredPool.length ? preferredPool : basePool.filter(t => !isAiSlopTrack(t));
-    const fallbackPool = basePool.filter(t => !isAiSlopTrack(t, { allowShort: true }) && waveMoodFit(t, target) >= 0);
-    const candidates = nonSlopPool.length ? nonSlopPool : (fallbackPool.length ? fallbackPool : basePool.filter(t => !isAiSlopTrack(t, { allowShort: true })));
+    const compatible = basePool.filter(t => !isDislikedTrack(t, dislikes) && waveMoodFit(t, target) >= 0);
+    const matched = targeted ? compatible.filter(t => waveMoodFit(t, target) > 0) : [];
+    const preferred = matched.length ? matched : compatible;
+    const fullLength = preferred.filter(t => !isAiSlopTrack(t));
+    const candidates = fullLength.length ? fullLength : preferred;
 
     const seedRecencyOrder = new Map();
     let seedPos = 0;
@@ -875,7 +883,7 @@
     const moodModifiers = {
       energetic: ['remix', 'bass', 'fast', 'club', 'sped up'],
       calm: ['chill', 'ambient', 'lofi', 'acoustic'],
-      sad: ['sad', 'melancholy', 'emo', 'acoustic'],
+      sad: ['sad', 'melancholy', 'sad acoustic', 'melancholic'],
       new: [String(new Date().getFullYear()), String(new Date().getFullYear() - 1), 'premiere'],
       all: ['']
     }[target] || [''];
@@ -883,11 +891,23 @@
     const PURE_MOOD_WORDS = new Set(['sad', 'melancholy', 'calm', 'chill', 'energetic', 'happy', 'fast']);
 
     if (genres.length || tags.length || artists.length) {
-      const styleTerms = [...new Set([...genres, ...tags])]
+      // Prefer genres actually represented in the user's matching likes.
+      const moodGenres = new Map();
+      if (['sad', 'calm', 'energetic'].includes(target)) {
+        for (const track of profile?.pool || []) {
+          const genre = waveGenreKey(track);
+          if (genre && matchesWaveMood(track, target)) addWeight(moodGenres, genre, 1);
+        }
+      }
+      const preferred = [...moodGenres].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([g]) => g);
+      const styleTerms = [...new Set([...preferred, ...genres, ...tags])]
         .filter(term => !PURE_MOOD_WORDS.has(term))
         .filter(term => {
-          if (target === 'sad') return !ENERGETIC_HARD_RE.test(term) && !HAPPY_RE.test(term);
-          if (target === 'calm') return !ENERGETIC_HARD_RE.test(term);
+          if (target === 'sad' || target === 'calm') {
+            const energy = energyText(term);
+            return !ENERGETIC_HARD_RE.test(energy) && !ENERGETIC_SOFT_RE.test(energy) && !HAPPY_RE.test(term);
+          }
+          if (target === 'energetic') return !SAD_STRONG_RE.test(term) && !CALM_STRONG_RE.test(term);
           return true;
         });
       styleTerms.forEach((term, idx) => {
@@ -913,7 +933,7 @@
     const ruMoodQueries = {
       energetic: ['бодрая музыка', 'драйв', 'рейв'],
       calm: ['спокойная музыка', 'эмбиент', 'чилл'],
-      sad: ['грустный рэп', 'пост панк', 'меланхолия', 'лирика']
+      sad: ['грустный рэп', 'меланхоличный пост панк', 'меланхолия', 'грустная лирика']
     };
     if ((profile?.scriptShare?.get('cyrillic') || 0) >= 0.2 && ruMoodQueries[target]) {
       for (const rq of ruMoodQueries[target]) pushUnique(rq);
@@ -955,6 +975,17 @@
     return 0;
   }
 
+  // Scarcity can relax popularity and history filters, never the chosen mood.
+  function acceptsMoodFit(mood, fit) {
+    if (mood === 'sad') return fit >= 1;
+    if (mood === 'calm' || mood === 'energetic') return fit > 0;
+    return fit >= 0;
+  }
+
+  function matchesWaveMood(track, mood) {
+    return acceptsMoodFit(mood, waveMoodFit(track, mood));
+  }
+
   function rankWaveCandidates(candidateMap, profile, mood, options = {}) {
     const target = normalizeWaveMood(mood);
     const isFavorites = target === 'favorites';
@@ -968,7 +999,6 @@
     const cursor = options.cursor || 0;
     const salt = options.salt || 0;
     const allowLiked = Boolean(options.allowLiked);
-    const strictMood = Boolean(options.strictMood);
     const allowLowEngagement = Boolean(options.allowLowEngagement);
     const dislikes = options.dislikes || null;
 
@@ -994,10 +1024,7 @@
       if (recentSongKeys && hasMatchingSongKey(track, recentSongKeys)) continue;
 
       const fit = waveMoodFit(track, target);
-      if (fit < 0) continue;
-      if (strictMood && targeted) {
-        if (target === 'sad' ? fit < 1 : fit <= 0) continue;
-      }
+      if (!acceptsMoodFit(target, fit)) continue;
 
       const relatedCount = entry.relatedCount || 0;
       const bestRank = entry.bestRank ?? 25;
@@ -1572,6 +1599,7 @@
     const cleanDiscoveries = filterDiverseDiscoveries(
       (Array.isArray(discoveries) ? discoveries : []).filter(track => {
         if (track?.id == null || isDislikedTrack(track, dislikes)) return false;
+        if (!matchesWaveMood(track, target)) return false;
         const id = String(track.id);
         if (seenIds.has(id) || recentPlayedIds.has(id) || profile?.likedIds?.has(id)
           || candidateIds.has(id) || hasMatchingSongKey(track, unavailableSongs)) return false;
@@ -1917,7 +1945,7 @@
     // 1. Primary wave discovery: parallel SoundCloud /related across diverse taste seeds,
     // plus favorite artists' catalogs when in Favorites mode or targeted search when needed.
     const moodSeedCount = targeted ? seeds.filter(s => waveMoodFit(s, target) >= 1).length : seeds.length;
-    const primaryQueryLimit = !isFavorites && (seeds.length === 0 ? 2 : ((targeted && moodSeedCount < 3) ? 2 : 0));
+    const primaryQueryLimit = isFavorites ? 0 : (seeds.length === 0 || (targeted && moodSeedCount < 3) ? 2 : 0);
     const primaryQueries = primaryQueryLimit > 0
       ? buildTasteSearchQueries(profile, target, cursor).slice(0, primaryQueryLimit)
       : [];
@@ -1963,7 +1991,6 @@
       cursor,
       salt,
       allowLiked: false,
-      strictMood: targeted,
       dislikes
     };
 
@@ -2050,7 +2077,7 @@
       if (!isFavorites && ranked.length < (targeted ? 12 : 10)) {
         const fallbackQueries = buildTasteSearchQueries(profile, target, cursor + 1)
           .filter(q => !primaryQueries.includes(q))
-          .slice(0, 2);
+          .slice(0, target === 'sad' ? 3 : 2);
         for (const q of fallbackQueries) {
           expansionTasks.push((async () => {
             const offset = waveCache.nextSearchOffset(q);
@@ -2086,7 +2113,6 @@
     if (ranked.length < 6) {
       const relaxed = rankWaveCandidates(candidateMap, profile, target, {
         ...rankOpts,
-        strictMood: targeted,
         excludeServed: false,
         allowLowEngagement: true
       });
@@ -2099,19 +2125,6 @@
       }
     }
 
-    if (!ranked.length) {
-      const softRanked = rankWaveCandidates(candidateMap, profile, target, {
-        ...rankOpts,
-        strictMood: false,
-        excludeServed: false,
-        allowLowEngagement: true
-      });
-      if (targeted) {
-        softRanked.sort((a, b) => waveMoodFit(b, target) - waveMoodFit(a, target));
-      }
-      ranked.push(...softRanked);
-    }
-
     // A refresh can reuse older recommendations when history exhausts the pool.
     // Keep the current queue and alternate versions of its songs excluded.
     const reusedHistory = !ranked.length && refreshSongKeys !== null;
@@ -2120,7 +2133,6 @@
         ...rankOpts,
         recentPlayedIds: seenIds,
         recentSongKeys: new Set([...likedSongKeys, ...refreshSongKeys]),
-        strictMood: false,
         excludeServed: false,
         allowLowEngagement: true
       });
@@ -2328,7 +2340,6 @@
       cursor,
       salt,
       allowLiked: true,
-      strictMood: false,
       dislikes
     };
 
@@ -2443,7 +2454,6 @@
     limit = 14
   }) {
     const target = normalizeWaveMood(mood);
-    const targeted = target === 'energetic' || target === 'calm' || target === 'sad';
     if (!profile || (!profile.pool?.length && !sessionTracks?.length && !mixedTracks?.length)) return [];
 
     const candidateMap = new Map();
@@ -2482,7 +2492,6 @@
       cursor,
       salt,
       allowLiked: false,
-      strictMood: targeted,
       dislikes
     };
     const ranked = rankWaveCandidates(candidateMap, profile, target, rankOpts);
@@ -2523,6 +2532,7 @@
     analyzeTrackMood,
     waveTrackMood,
     waveMoodFit,
+    matchesWaveMood,
     buildTasteProfile,
     isFavoriteArtistTrack,
     selectTasteSeeds,
