@@ -4266,14 +4266,6 @@
   <link rel="stylesheet" href="profile.css">
   <link rel="stylesheet" href="wave_controls.css">
   <link rel="stylesheet" href="wave_view.css">
-  <style>
-    #lyrics-search-mode[aria-pressed="true"] {
-      background: var(--accent);
-      color: var(--accent-contrast);
-      border-color: transparent;
-    }
-    #lyrics-search-mode:hover { box-shadow: 0 0 0 2px var(--accent-glow); }
-  </style>
 <link rel="stylesheet" href="settings.css">
 <link rel="stylesheet" href="offline_library.css">
 </head>
@@ -5493,33 +5485,9 @@
 
 
 
-          <div class="flex items-center justify-between mb-3">
-            <h1 class="text-xl font-bold text-white">Поиск музыки</h1>
-            <button type="button" id="lyrics-search-mode" aria-pressed="false" aria-controls="tab-search-input"
-              class="inline-flex items-center gap-2 px-3 py-2 rounded-full text-xs font-semibold border border-current transition-colors"
-              title="Найти песню по строчке">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-                <path d="M3 5h12M3 10h8M3 15h5M17 17V6l4 2"/><ellipse cx="14" cy="17" rx="3" ry="2.5"/>
-              </svg>
-              По словам
-            </button>
-          </div>
-
-
-
-
-
-
-
+          <h1 class="text-xl font-bold text-white mb-3">Поиск музыки</h1>
           <div class="relative">
-
-
-
-
-
-
-
-            <input id="tab-search-input" type="text" placeholder="Поиск треков, артистов или ссылки на SoundCloud..." 
+            <input id="tab-search-input" type="text" placeholder="Трек, исполнитель, слова песни или ссылка на SoundCloud"
 
 
 
@@ -5719,7 +5687,7 @@
 
 
 
-            <p id="search-hint" class="text-xs text-neutral-500 mt-1 max-w-xs">Введите название или исполнителя. Помните только строчку? Нажмите «По словам».</p>
+            <p id="search-hint" class="text-xs text-neutral-500 mt-1 max-w-xs">Введите название, имя исполнителя или хотя бы два слова из песни.</p>
 
 
 
@@ -18546,11 +18514,6 @@
 
 
     let searchRevision = 0;
-    const lyricsModeButton = document.getElementById('lyrics-search-mode');
-    const searchHint = document.getElementById('search-hint');
-    const defaultHint = searchHint.textContent;
-    const defaultPlaceholder = tabSearchInput.placeholder;
-    let byLyrics = false;
     const searchExcerpts = new Map();
 
     function localLyricMatches(query) {
@@ -18577,42 +18540,62 @@
       return matches;
     }
 
-    async function performLyricSearch(q, revision) {
+    async function performSearch(query) {
+      const revision = ++searchRevision;
+      const q = (query || '').trim();
+      const provider = currentSearchProvider;
       const status = document.getElementById('search-provider-status');
       const count = document.getElementById('search-count-label');
       const active = () => revision === searchRevision;
-      const message = text => {
-        status.textContent = text;
-        searchResultsList.replaceChildren();
-      };
+      renderSearchArtistCard(null);
+      searchExcerpts.clear();
       currentSearchResults = [];
       count.textContent = '';
-      if (q.length > 200) return message('Сократите запрос до одной или двух строчек');
-      const query = LyricSearch.words(q);
-      if (query.length < 2) return message('Введите хотя бы два слова из песни');
-      message('Ищем по словам…');
-      const matches = localLyricMatches(query);
-      function show(suggestions, pending = false) {
-        if (!active()) return;
-        matches.sort((a, b) => a.skipped - b.skipped);
-        searchExcerpts.clear();
-        for (const m of matches) searchExcerpts.set(m.track, m.excerpt);
-        const tracks = [...searchExcerpts.keys(), ...suggestions];
-        renderSearchResults(tracks);
-        count.textContent = tracks.length ? String(tracks.length) : '';
-        status.textContent = pending ? 'Проверяем тексты…' :
-          matches.length ? 'Нашли слова в тексте' : 'Возможные варианты · текст не подтверждён';
-        if (!tracks.length) message('Совпадений нет. Попробуйте другую строчку или несколько ключевых слов.');
+      if (!q) {
+        renderSearchResults([]);
+        return;
       }
-      if (matches.length) show([], true);
-      // Both catalogues accept lyric fragments. Verify the leading songs against actual lyrics.
-      const phrase = q.replace(/[«»“”"]/g, '').replace(/\s+/g, ' ').trim();
-      // One unavailable catalogue should not hold up the other or the local matches.
-      const lookup = async provider => {
+
+      searchEmptyState.classList.add('hidden');
+      searchResultsTitle.classList.remove('hidden');
+      searchHeaderInfo.classList.remove('hidden');
+      status.textContent = 'Ищем треки…';
+      searchResultsList.innerHTML = '<div class="text-xs text-neutral-400 py-8 text-center animate-pulse">Идёт поиск…</div>';
+      api.searchArtists(q, 1).then(artists => {
+        if (active()) renderSearchArtistCard(artists?.[0] || null);
+      }).catch(() => {});
+
+      const phrase = LyricSearch.phrase(q);
+      const regular = api.searchTracks(q, provider).catch(() => []);
+      const matches = phrase ? localLyricMatches(phrase.words) : [];
+      let tracks = [];
+      function show(checking = false) {
+        if (!active()) return;
+        const merged = LyricSearch.merge(tracks, matches);
+        searchExcerpts.clear();
+        for (const [track, excerpt] of merged.excerpts) searchExcerpts.set(track, excerpt);
+        count.textContent = String(merged.tracks.length);
+        status.textContent = checking ? 'Проверяем тексты песен…' :
+          searchExcerpts.size ? `Совпадений в текстах: ${searchExcerpts.size}` : 'Результаты поиска';
+        renderSearchResults(merged.tracks);
+      }
+
+      if (matches.length) show(true);
+      const live = await regular;
+      if (!active()) return;
+      const lower = q.toLowerCase();
+      tracks = live?.length ? live : allTracks.filter(track =>
+        (track.title || '').toLowerCase().includes(lower) || (track.artist || '').toLowerCase().includes(lower));
+      if (!phrase) return show();
+      if (tracks.length || matches.length) show(true);
+      else status.textContent = 'Проверяем тексты песен…';
+
+      // The unified search already includes Yandex. Reuse those results for lyric lookup.
+      const lookup = async source => {
         let timer;
         try {
           const result = await Promise.race([
-            api.searchTracks(phrase, provider),
+            api.searchTracks(phrase.text, source),
             new Promise(resolve => { timer = setTimeout(() => resolve([]), 4500); })
           ]);
           return Array.isArray(result) ? result : [];
@@ -18622,381 +18605,24 @@
           clearTimeout(timer);
         }
       };
-      const [first, second] = await Promise.all([lookup('yandex'), lookup('spotify')]);
+      const yandex = tracks.filter(t => t.provider === 'yandex');
+      const [first, second] = provider === 'all' ? await Promise.all([
+        yandex.length && phrase.text === q ? yandex : lookup('yandex'), lookup('spotify')
+      ]) : [tracks, []];
       if (!active()) return;
       const known = new Set(matches.map(m => LyricSearch.key(m.track)));
       const candidates = LyricSearch.candidates(first, second).filter(t => !known.has(LyricSearch.key(t)));
-      if (!candidates.length) return show([]);
-      if (!matches.length) show(candidates, true);
       const checked = await Promise.all(candidates.slice(0, 3).map(async track => {
         const cached = readTrackLyricsCache(track);
         const lyrics = matchedOriginalLyrics(cached, track) || await requestTrackLyrics(track);
-        const found = LyricSearch.match(lyrics?.plainLyrics || lyrics?.syncedLyrics, query);
+        const found = LyricSearch.match(lyrics?.plainLyrics || lyrics?.syncedLyrics, phrase.words);
         return found && { track, ...found };
       }));
       if (!active()) return;
       matches.push(...checked.filter(Boolean));
-      show(matches.length ? [] : candidates);
+      if (!tracks.length && !matches.length) tracks = candidates;
+      show();
     }
-
-    lyricsModeButton.addEventListener('click', () => {
-      byLyrics = !byLyrics;
-      clearTimeout(searchDebounce);
-      lyricsModeButton.setAttribute('aria-pressed', String(byLyrics));
-      tabSearchInput.placeholder = byLyrics ? 'Введите строчку или несколько слов из песни' : defaultPlaceholder;
-      searchHint.textContent = byLyrics ? 'Достаточно двух слов. Если помните больше, введите их по порядку.' : defaultHint;
-      searchResultsTitle.textContent = byLyrics ? 'Поиск по словам' : 'Результаты поиска';
-      performSearch(tabSearchInput.value);
-      tabSearchInput.focus();
-    });
-
-    async function performSearch(query) {
-      const revision = ++searchRevision;
-      searchExcerpts.clear();
-      document.getElementById('search-count-label').textContent = byLyrics ? '' : 'Multi-API Live';
-      renderSearchArtistCard(null);
-
-
-
-
-
-
-
-      const q = (query || '').trim();
-
-
-
-
-
-
-
-      if (!q) {
-
-
-
-
-
-
-
-        currentSearchResults = [];
-
-
-
-
-
-
-
-        if (searchResultsList) searchResultsList.innerHTML = '';
-
-
-
-
-
-
-
-        if (searchEmptyState) searchEmptyState.classList.remove('hidden');
-
-
-
-
-
-
-
-        if (searchResultsTitle) searchResultsTitle.classList.add('hidden');
-
-
-
-
-
-
-
-        if (searchHeaderInfo) searchHeaderInfo.classList.add('hidden');
-
-
-
-
-
-
-
-        return;
-
-
-
-
-
-
-
-      }
-
-
-
-
-
-
-
-      if (searchEmptyState) searchEmptyState.classList.add('hidden');
-
-
-
-
-
-
-
-      if (searchResultsTitle) searchResultsTitle.classList.remove('hidden');
-
-
-
-
-
-
-
-      if (searchHeaderInfo) searchHeaderInfo.classList.remove('hidden');
-
-
-
-
-
-
-
-      if (byLyrics) {
-        try {
-          await performLyricSearch(q, revision);
-        } catch (error) {
-          if (revision !== searchRevision) return;
-          document.getElementById('search-provider-status').textContent = 'Не удалось проверить тексты. Попробуйте ещё раз.';
-        }
-        return;
-      }
-
-      const provNames = {
-
-
-
-
-
-
-
-        'all': 'Все сервисы',
-
-
-
-
-
-
-
-        'soundcloud': 'SoundCloud',
-
-
-
-
-
-
-
-        'youtube': 'YouTube Music',
-
-
-
-
-
-
-
-        'yandex': 'Яндекс Музыка',
-
-
-
-
-
-
-
-        'spotify': 'Spotify'
-
-
-
-
-
-
-
-      };
-
-
-
-
-
-
-
-      const pName = provNames[currentSearchProvider] || 'Все сервисы';
-
-
-
-
-
-
-
-      const statusSpan = document.getElementById('search-provider-status');
-
-
-
-
-
-
-
-      if (statusSpan) statusSpan.textContent = `Поиск (${pName})...`;
-
-
-
-
-
-
-
-      if (searchResultsList) {
-
-
-
-
-
-
-
-        searchResultsList.innerHTML = `<div class="text-xs text-neutral-400 py-8 text-center animate-pulse">Ищем треки (${pName})...</div>`;
-
-
-
-
-
-
-
-      }
-
-
-
-
-
-
-
-      try {
-
-
-
-
-
-
-
-        api.searchArtists(q, 1).then(artists => {
-          if (revision === searchRevision) renderSearchArtistCard(artists?.[0] || null);
-        }).catch(() => {});
-        const liveResults = await api.searchTracks(q, currentSearchProvider);
-        if (revision !== searchRevision) return;
-        if (statusSpan) statusSpan.textContent = `Результаты (${pName}): ${liveResults ? liveResults.length : 0} треков`;
-
-
-
-
-
-
-
-        if (liveResults && liveResults.length > 0) {
-
-
-
-
-
-
-
-          renderSearchResults(liveResults);
-
-
-
-
-
-
-
-          return;
-
-
-
-
-
-
-
-        }
-
-
-
-
-
-
-
-      } catch (err) {
-
-
-
-
-
-
-
-        if (revision !== searchRevision) return;
-        console.warn('Live search error:', err);
-
-
-
-
-
-
-
-      }
-
-
-
-
-
-
-
-      // Fallback search in likes
-
-
-
-
-
-
-
-      const qLower = q.toLowerCase();
-
-
-
-
-
-
-
-      const local = allTracks.filter(t => (t.title || '').toLowerCase().includes(qLower) || (t.artist || '').toLowerCase().includes(qLower));
-
-
-
-
-
-
-
-      if (statusSpan) statusSpan.textContent = `Результаты в медиатеке: ${local.length} треков`;
-
-
-
-
-
-
-
-      renderSearchResults(local);
-
-
-
-
-
-
-
-    }
-
-
-
-
-
-
 
     let currentSearchResults = [];
 
@@ -19542,7 +19168,7 @@
 
 
         if (!e.target.value.trim()) performSearch('');
-        else searchDebounce = setTimeout(() => performSearch(e.target.value), byLyrics ? 800 : 250);
+        else searchDebounce = setTimeout(() => performSearch(e.target.value), 250);
 
 
 

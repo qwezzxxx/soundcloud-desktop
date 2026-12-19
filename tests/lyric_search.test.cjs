@@ -35,3 +35,25 @@ test('merges catalogue results without repeating artist/title pairs', () => {
   const results = lyrics.candidates([a, c], [b]);
   assert.deepEqual(Array.from(results, track => track.id), [1, 3]);
 });
+
+test('automatic search accepts phrases and skips direct links and single words', () => {
+  assert.equal(lyrics.phrase('«облака   плывут»').text, 'облака плывут');
+  for (const q of ['ночь', 'https://soundcloud.com/user/song', 'on.soundcloud.com/abc', 'a '.repeat(101)]) {
+    assert.equal(lyrics.phrase(q), null);
+  }
+});
+
+test('verified lines promote an existing track without replacing playback metadata', () => {
+  const ordinary = { id: 1, title: 'Вечер', artist: 'Лето' };
+  const playable = { id: 2, title: 'Всё', artist: 'Дождь', provider: 'soundcloud' };
+  const other = { id: 3, title: 'Все', artist: 'Дождь', provider: 'yandex' };
+  const local = { id: 4, title: 'Волны', artist: 'Закат' };
+  const results = lyrics.merge([ordinary, playable, other], [
+    { track: local, skipped: 1, excerpt: 'облака над крышей' },
+    { track: other, skipped: 0, excerpt: 'облака плывут' }
+  ]);
+  assert.deepEqual(Array.from(results.tracks), [playable, local, ordinary]);
+  assert.equal(results.excerpts.get(playable), 'облака плывут');
+  assert.equal(results.excerpts.has(ordinary), false);
+  assert.equal(lyrics.merge([ordinary], []).tracks[0], ordinary);
+});

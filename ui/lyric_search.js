@@ -44,5 +44,30 @@ const LyricSearch = (() => {
     return [...bySong.values()].slice(0, 6);
   }
 
-  return { words, match, key, candidates };
+  function phrase(value) {
+    if (value.length > 200 || /^(?:[a-z][\w+.-]*:|www\.|(?:[\w-]+\.)+[a-z]{2,}(?:\/|$))/i.test(value)) return null;
+    const text = value.replace(/[«»“”"]/g, '').replace(/\s+/g, ' ').trim();
+    const tokens = words(text);
+    return tokens.length >= 2 ? { text, words: tokens } : null;
+  }
+
+  function merge(tracks, matches) {
+    const excerpts = new Map();
+    if (!matches.length) return { tracks, excerpts };
+    const bySong = new Map();
+    for (const track of tracks) {
+      const id = key(track);
+      if (!bySong.has(id)) bySong.set(id, track);
+    }
+    const promoted = new Set();
+    for (const match of [...matches].sort((a, b) => a.skipped - b.skipped)) {
+      const id = key(match.track);
+      if (promoted.has(id)) continue;
+      promoted.add(id);
+      excerpts.set(bySong.get(id) || match.track, match.excerpt);
+    }
+    return { tracks: [...excerpts.keys(), ...tracks.filter(t => !promoted.has(key(t)))], excerpts };
+  }
+
+  return { words, match, key, candidates, phrase, merge };
 })();
