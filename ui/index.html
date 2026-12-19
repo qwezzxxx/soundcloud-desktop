@@ -330,15 +330,8 @@
       -webkit-backdrop-filter: none !important;
       backdrop-filter: none !important;
     }
-    html.platform-linux :is(.blur-3xl, .blur-2xl, .blur-xl, .blur-lg, #wave-bg-blob, #wave-bg-blob-2, #wave-glow-ring, #artist-ambient-bg) {
+    html.platform-linux :is(.blur-3xl, .blur-2xl, .blur-xl, .blur-lg, #artist-ambient-bg) {
       filter: none !important;
-    }
-    html.platform-linux #wave-bg-blob,
-    html.platform-linux #wave-bg-blob-2 {
-      opacity: 0.28 !important;
-    }
-    html.platform-linux #wave-glow-ring {
-      opacity: 0.16 !important;
     }
     html.platform-linux #artist-ambient-bg {
       opacity: 0.12 !important;
@@ -4272,6 +4265,7 @@
 
   <link rel="stylesheet" href="profile.css">
   <link rel="stylesheet" href="wave_controls.css">
+  <link rel="stylesheet" href="wave_view.css">
 <link rel="stylesheet" href="settings.css">
 <link rel="stylesheet" href="offline_library.css">
 </head>
@@ -5775,81 +5769,54 @@
       <!-- Tab: Моя волна -->
       <div id="tab-wave" class="tab-content space-y-6">
         
-        <!-- Верхняя карточка Моей Волны -->
-        <div id="wave-hero-card" class="w-full relative overflow-hidden rounded-3xl p-6 sm:p-8 border shadow-2xl backdrop-blur-2xl group transition-all duration-500">
-          
-          <!-- Анимированные градиентные световые волны -->
-          <div id="wave-bg-blob" class="pointer-events-none absolute -right-10 -top-10 w-80 h-80 blur-3xl opacity-80 group-hover:opacity-100 transition-all duration-700 animate-blob-morph"></div>
-          <div id="wave-bg-blob-2" class="pointer-events-none absolute -left-12 -bottom-12 w-64 h-64 rounded-full blur-3xl opacity-60 transition-all duration-700"></div>
-
-          <div class="relative z-10 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-6">
-            
-            <!-- Левый блок: Заголовок, описание и фильтры -->
-            <div class="space-y-3.5 max-w-2xl min-w-0">
-              <div class="flex items-center gap-3">
-                <h2 id="wave-card-title" class="text-2xl sm:text-3xl font-black text-white tracking-tight flex items-center gap-2.5 transition-colors">
-                  <span>Моя волна</span>
-                  
-                </h2>
-                <span id="wave-stream-indicator-container" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full backdrop-blur-md text-[11px] font-medium border transition-all">
-                  <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
-                  <span id="wave-stream-indicator">Готов к эфиру</span>
-                </span>
-              </div>
-
-              <p id="wave-card-desc" class="text-xs sm:text-sm text-neutral-300/80 leading-relaxed transition-colors">
-                Бесконечный персональный радиопоток: обучается на ваших лайках, подбирает похожие треки и играет без остановки.
-              </p>
-
-              <!-- Чипы настроений: компактные, в одну строку -->
-              <div class="flex flex-wrap items-center gap-1.5 pt-1" id="wave-mood-container">
-                <button onclick="setWaveMood(this, 'all')" class="wave-mood-chip px-2.5 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all hover:scale-105 active:scale-95 shadow-sm" data-mood="all">
-                  ✨ Всё подряд
-                </button>
-                <button onclick="setWaveMood(this, 'energetic')" class="wave-mood-chip px-2.5 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all hover:scale-105 active:scale-95" data-mood="energetic">
-                  ⚡ Бодрое
-                </button>
-                <button onclick="setWaveMood(this, 'calm')" class="wave-mood-chip px-2.5 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all hover:scale-105 active:scale-95" data-mood="calm">
-                  🌙 Спокойное
-                </button>
-                <button onclick="setWaveMood(this, 'sad')" class="wave-mood-chip px-2.5 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all hover:scale-105 active:scale-95" data-mood="sad">
-                  🌧️ Грустное
-                </button>
-                <button onclick="setWaveMood(this, 'favorites')" class="wave-mood-chip px-2.5 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all hover:scale-105 active:scale-95" data-mood="favorites" title="Лайкнутые треки, треки любимых исполнителей и самые похожие на ваши лайки">
-                  ❤️ Любимое
-                </button>
-                <button onclick="setWaveMood(this, 'new')" class="wave-mood-chip px-2.5 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all hover:scale-105 active:scale-95" data-mood="new">
-                  ✦ Новое
-                </button>
-              </div>
-            </div>
-
-            <!-- Правый блок: Круглая кнопка запуска/паузы волны с надписью «Играет» / «Моя волна» -->
-            <div class="flex flex-col items-center justify-center self-center shrink-0 gap-2">
-              <div class="relative flex items-center justify-center">
-                <!-- Внешнее свечение волны -->
-                <div id="wave-glow-ring" class="absolute -inset-2 rounded-full opacity-35 blur-lg transition-all duration-700 pointer-events-none"></div>
-
-                <button id="wave-main-btn" onclick="toggleWavePlayback()" class="w-18 h-18 sm:w-20 sm:h-20 rounded-full bg-white text-black hover:scale-105 active:scale-95 flex items-center justify-center p-0 m-0 transition-all cursor-pointer relative z-10 select-none border-0 outline-none shadow-xl" style="background: #ffffff; color: #000000;" title="Запустить волну">
-                  
-                  <!-- Иконка Play: ровно по центру -->
-                  <svg id="wave-play-svg" class="w-7 h-7 pointer-events-none fill-black transition-colors" viewBox="0 0 24 24" style="display: block;">
-                    <path d="M8 5.5v13a.75.75 0 0 0 1.16.63l10-6.5a.75.75 0 0 0 0-1.26l-10-6.5A.75.75 0 0 0 8 5.5z"/>
-                  </svg>
-
-                  <!-- Иконка Паузы: ровно по центру -->
-                  <svg id="wave-pause-svg" class="w-7 h-7 pointer-events-none fill-black transition-colors" viewBox="0 0 24 24" style="display: none;">
-                    <rect x="6.5" y="5" width="3.5" height="14" rx="1.5"/>
-                    <rect x="14" y="5" width="3.5" height="14" rx="1.5"/>
-                  </svg>
-                </button>
-              </div>
-
-              <!-- Текст под кружком: «Играет» или «Моя волна» -->
-              <span id="wave-btn-subtext" class="text-xs font-medium select-none transition-colors">Моя волна</span>
-            </div>
-
+        <div id="wave-hero-card">
+          <svg class="wave-art" viewBox="0 0 800 200" preserveAspectRatio="none" aria-hidden="true">
+            <defs>
+              <linearGradient id="wave-spectrum">
+                <stop stop-color="#7d83ff" stop-opacity="0"/>
+                <stop offset=".32" stop-color="#888aff"/>
+                <stop offset=".58" stop-color="#eba3ff"/>
+                <stop offset=".8" stop-color="#ff97bf"/>
+                <stop offset="1" stop-color="#ffd395"/>
+              </linearGradient>
+            </defs>
+            <g id="wave-lines" fill="none" stroke="url(#wave-spectrum)"></g>
+          </svg>
+          <div class="wave-caption">
+            <span id="wave-stream-indicator" role="status">Готов к эфиру</span>
+            <h2 id="wave-card-title">Моя волна</h2>
+            <p id="wave-card-desc">Персональное радио на основе ваших лайков</p>
           </div>
+          <button id="wave-main-btn" onclick="toggleWavePlayback()" title="Запустить волну">
+            <svg id="wave-play-svg" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M6 4.8v14.4a1.5 1.5 0 0 0 2.3 1.3l11-7.2a1.5 1.5 0 0 0 0-2.6l-11-7.2A1.5 1.5 0 0 0 6 4.8Z"/>
+            </svg>
+            <svg id="wave-pause-svg" viewBox="0 0 24 24" aria-hidden="true">
+              <rect x="5" y="4" width="5" height="16" rx="1.5"/>
+              <rect x="14" y="4" width="5" height="16" rx="1.5"/>
+            </svg>
+          </button>
+        </div>
+
+        <div id="wave-mood-container" role="group" aria-label="Настроение">
+          <button class="wave-mood-chip" data-mood="all" onclick="setWaveMood(this, 'all')">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 12c3-10 6-10 9 0s6 10 9 0-6-10-9 0-9 10-9 0Z"/></svg>Всё подряд
+          </button>
+          <button class="wave-mood-chip" data-mood="energetic" onclick="setWaveMood(this, 'energetic')">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M14 2 4 14h7l-1 8 10-13h-7z"/></svg>Бодрое
+          </button>
+          <button class="wave-mood-chip" data-mood="calm" onclick="setWaveMood(this, 'calm')">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"/></svg>Спокойное
+          </button>
+          <button class="wave-mood-chip" data-mood="sad" onclick="setWaveMood(this, 'sad')">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 15a4 4 0 0 1 0-8 7 7 0 0 1 13 1 4 4 0 0 1 1 7M9 14l-2 5m7-5-3 7m7-4-1 2"/></svg>Грустное
+          </button>
+          <button class="wave-mood-chip" data-mood="favorites" title="Лайкнутые треки, треки любимых исполнителей и самые похожие на ваши лайки" onclick="setWaveMood(this, 'favorites')">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 21 3.5 12.5C-2 6 6 0 12 6c6-6 14 0 8.5 6.5Z"/></svg>Любимое
+          </button>
+          <button class="wave-mood-chip" data-mood="new" onclick="setWaveMood(this, 'new')">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M10 4Q11 12 19 13 11 14 10 22 9 14 1 13 9 12 10 4ZM19 2v6m-3-3h6"/></svg>Новое
+          </button>
         </div>
 
         <!-- Секция: Список треков волны -->
@@ -5857,7 +5824,7 @@
           <div class="flex items-center justify-between px-1">
             <h3 id="wave-feed-title" class="text-sm font-semibold flex items-center gap-2 transition-colors">
               <span>Эфир волны</span>
-              <span id="wave-queue-count" class="text-xs text-neutral-500 font-normal">0 треков</span>
+              <span id="wave-queue-count" class="text-xs">0</span>
             </h3>
             <div class="flex items-center gap-2 shrink-0">
               <button id="wave-hidden-btn" onclick="openHiddenDislikesModal()" class="wave-feed-action text-xs px-2.5 py-1 rounded-lg border transition-colors cursor-pointer flex items-center gap-1.5" title="Скрытые треки и артисты">
@@ -5866,7 +5833,7 @@
                   <path d="M9 18.12 10 14H4.17a2 2 0 0 1-1.92-2.56l2.33-8A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.76a2 2 0 0 0-1.79 1.11L12 22a3.13 3.13 0 0 1-3-3.88Z"/>
                 </svg>
                 <span>Скрытые</span>
-                <span id="wave-hidden-count" class="px-1.5 py-0.5 rounded-full text-[10px] font-bold leading-none" style="background: color-mix(in srgb, var(--accent) 20%, transparent); color: var(--accent);">0</span>
+                <span id="wave-hidden-count" class="px-1.5 py-0.5 rounded-full text-[10px] font-bold leading-none" style="background: var(--wave-line)">0</span>
               </button>
               <button id="wave-feed-refresh" type="button" aria-busy="false" onclick="refreshWaveFeed()" class="wave-feed-action text-xs px-2.5 py-1 rounded-lg border transition-colors cursor-pointer flex items-center gap-1">
                 <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
@@ -19784,49 +19751,18 @@
     const waveThemes = {
       get custom() {
         const base = 'var(--custom-panel)';
-        const ink = 'var(--custom-ink)';
         const accent = 'var(--accent)';
         const accentInk = 'var(--accent-contrast)';
         const tint = percent => `color-mix(in srgb, ${accent} ${percent}%, transparent)`;
         const button = `linear-gradient(135deg, ${accent}, color-mix(in srgb, ${accent} 90%, ${base}))`;
-        const glow = `radial-gradient(circle, ${tint(50)}, transparent 70%)`;
         return {
-          cardBg: `radial-gradient(ellipse at 85% 20%, ${tint(22)}, transparent 78%), linear-gradient(${base}, ${base})`,
-          cardBorder: tint(30),
-          cardShadow: `0 20px 60px -15px ${tint(24)}`,
-          blob1: glow, blob2: glow,
-          aiMixBg: tint(12), aiMixText: ink, aiMixBorder: tint(30),
-          statusBg: tint(12), statusText: ink, statusBorder: tint(30),
-          btnGradient: button, btnTextColor: accentInk, btnShadow: `0 0 35px ${tint(45)}`,
-          glowRing: glow,
-          activeChipBg: button, activeChipText: accentInk, activeChipShadow: `0 0 15px ${tint(35)}`,
-          inactiveChipBg: tint(8), inactiveChipBorder: tint(20), inactiveChipText: ink,
+          inactiveChipBg: tint(8),
           activeTrackBg: tint(12), activeTrackBorder: tint(30), activeTrackShadow: `0 0 20px ${tint(15)}`,
           activeTrackTitle: 'var(--custom-mark)', activeTrackBtn: button, activeTrackBtnText: accentInk
         };
       },
       wine: {
-        cardBg: 'radial-gradient(ellipse at 80% 20%, rgba(225, 29, 72, 0.35) 0%, rgba(136, 19, 55, 0.2) 50%, rgba(10, 8, 14, 0.96) 90%)',
-        cardBorder: 'rgba(244, 63, 94, 0.28)',
-        cardShadow: '0 20px 60px -15px rgba(225, 29, 72, 0.3)',
-        blob1: 'radial-gradient(circle, rgba(244, 63, 94, 0.5) 0%, rgba(190, 18, 60, 0.3) 50%, transparent 70%)',
-        blob2: 'radial-gradient(circle, rgba(136, 19, 55, 0.4) 0%, rgba(76, 5, 25, 0.25) 60%, transparent 70%)',
-        aiMixBg: 'rgba(244, 63, 94, 0.2)',
-        aiMixText: '#fda4af',
-        aiMixBorder: 'rgba(244, 63, 94, 0.4)',
-        statusBg: 'rgba(244, 63, 94, 0.15)',
-        statusText: '#fecdd3',
-        statusBorder: 'rgba(244, 63, 94, 0.25)',
-        btnGradient: 'linear-gradient(135deg, #f43f5e 0%, #e11d48 50%, #9f1239 100%)',
-        btnShadow: '0 0 35px rgba(244, 63, 94, 0.65)',
-        btnTextColor: '#ffffff',
-        glowRing: 'radial-gradient(circle, rgba(244, 63, 94, 0.65) 0%, rgba(159, 18, 57, 0.35) 60%, transparent 80%)',
-        activeChipBg: 'linear-gradient(135deg, #f43f5e, #be123c)',
-        activeChipText: '#ffffff',
-        activeChipShadow: '0 0 15px rgba(244, 63, 94, 0.5)',
         inactiveChipBg: 'rgba(244, 63, 94, 0.08)',
-        inactiveChipBorder: 'rgba(244, 63, 94, 0.2)',
-        inactiveChipText: '#fecdd3',
         activeTrackBg: 'rgba(136, 19, 55, 0.3)',
         activeTrackBorder: 'rgba(244, 63, 94, 0.4)',
         activeTrackShadow: '0 0 20px rgba(244, 63, 94, 0.2)',
@@ -19835,27 +19771,7 @@
         activeTrackBtnText: '#ffffff'
       },
       flame: {
-        cardBg: 'radial-gradient(ellipse at 80% 20%, rgba(255, 85, 0, 0.38) 0%, rgba(217, 74, 0, 0.2) 50%, rgba(14, 10, 16, 0.96) 90%)',
-        cardBorder: 'rgba(255, 85, 0, 0.32)',
-        cardShadow: '0 20px 60px -15px rgba(255, 85, 0, 0.35)',
-        blob1: 'radial-gradient(circle, rgba(255, 85, 0, 0.55) 0%, rgba(245, 158, 11, 0.3) 50%, transparent 70%)',
-        blob2: 'radial-gradient(circle, rgba(239, 68, 68, 0.4) 0%, rgba(180, 50, 0, 0.25) 60%, transparent 70%)',
-        aiMixBg: 'rgba(255, 85, 0, 0.22)',
-        aiMixText: '#fb923c',
-        aiMixBorder: 'rgba(255, 85, 0, 0.45)',
-        statusBg: 'rgba(255, 85, 0, 0.15)',
-        statusText: '#fed7aa',
-        statusBorder: 'rgba(255, 85, 0, 0.28)',
-        btnGradient: 'linear-gradient(135deg, #ff5500 0%, #ff7700 50%, #f59e0b 100%)',
-        btnShadow: '0 0 35px rgba(255, 85, 0, 0.7)',
-        btnTextColor: '#ffffff',
-        glowRing: 'radial-gradient(circle, rgba(255, 85, 0, 0.7) 0%, rgba(245, 158, 11, 0.35) 60%, transparent 80%)',
-        activeChipBg: 'linear-gradient(135deg, #ff5500, #f59e0b)',
-        activeChipText: '#ffffff',
-        activeChipShadow: '0 0 15px rgba(255, 85, 0, 0.5)',
         inactiveChipBg: 'rgba(255, 85, 0, 0.08)',
-        inactiveChipBorder: 'rgba(255, 85, 0, 0.22)',
-        inactiveChipText: '#fed7aa',
         activeTrackBg: 'rgba(217, 74, 0, 0.28)',
         activeTrackBorder: 'rgba(255, 85, 0, 0.4)',
         activeTrackShadow: '0 0 20px rgba(255, 85, 0, 0.2)',
@@ -19864,27 +19780,7 @@
         activeTrackBtnText: '#ffffff'
       },
       cyan: {
-        cardBg: 'radial-gradient(ellipse at 85% 15%, rgba(0, 245, 255, 0.4) 0%, rgba(217, 70, 239, 0.28) 45%, rgba(3, 4, 12, 0.96) 90%)',
-        cardBorder: 'rgba(0, 245, 255, 0.38)',
-        cardShadow: '0 20px 60px -15px rgba(0, 245, 255, 0.38)',
-        blob1: 'radial-gradient(circle, rgba(0, 245, 255, 0.6) 0%, rgba(217, 70, 239, 0.4) 50%, transparent 70%)',
-        blob2: 'radial-gradient(circle, rgba(139, 92, 246, 0.45) 0%, rgba(6, 182, 212, 0.3) 60%, transparent 70%)',
-        aiMixBg: 'rgba(0, 245, 255, 0.22)',
-        aiMixText: '#67e8f9',
-        aiMixBorder: 'rgba(0, 245, 255, 0.55)',
-        statusBg: 'rgba(0, 245, 255, 0.16)',
-        statusText: '#a5f3fc',
-        statusBorder: 'rgba(0, 245, 255, 0.32)',
-        btnGradient: 'linear-gradient(135deg, #00f5ff 0%, #3b82f6 50%, #d946ef 100%)',
-        btnShadow: '0 0 40px rgba(0, 245, 255, 0.8)',
-        btnTextColor: '#000000',
-        glowRing: 'radial-gradient(circle, rgba(0, 245, 255, 0.75) 0%, rgba(217, 70, 239, 0.45) 55%, transparent 80%)',
-        activeChipBg: 'linear-gradient(135deg, #00f5ff, #06b6d4)',
-        activeChipText: '#000000',
-        activeChipShadow: '0 0 18px rgba(0, 245, 255, 0.65)',
         inactiveChipBg: 'rgba(0, 245, 255, 0.08)',
-        inactiveChipBorder: 'rgba(0, 245, 255, 0.28)',
-        inactiveChipText: '#a5f3fc',
         activeTrackBg: 'rgba(6, 182, 212, 0.26)',
         activeTrackBorder: 'rgba(0, 245, 255, 0.45)',
         activeTrackShadow: '0 0 20px rgba(0, 245, 255, 0.25)',
@@ -19893,27 +19789,7 @@
         activeTrackBtnText: '#000000'
       },
       emerald: {
-        cardBg: 'radial-gradient(ellipse at 80% 20%, rgba(16, 185, 129, 0.38) 0%, rgba(5, 150, 105, 0.2) 50%, rgba(6, 14, 11, 0.96) 90%)',
-        cardBorder: 'rgba(16, 185, 129, 0.32)',
-        cardShadow: '0 20px 60px -15px rgba(16, 185, 129, 0.35)',
-        blob1: 'radial-gradient(circle, rgba(16, 185, 129, 0.55) 0%, rgba(52, 211, 153, 0.3) 50%, transparent 70%)',
-        blob2: 'radial-gradient(circle, rgba(6, 95, 70, 0.45) 0%, rgba(4, 120, 87, 0.28) 60%, transparent 70%)',
-        aiMixBg: 'rgba(16, 185, 129, 0.22)',
-        aiMixText: '#6ee7b7',
-        aiMixBorder: 'rgba(16, 185, 129, 0.45)',
-        statusBg: 'rgba(16, 185, 129, 0.16)',
-        statusText: '#a7f3d0',
-        statusBorder: 'rgba(16, 185, 129, 0.28)',
-        btnGradient: 'linear-gradient(135deg, #10b981 0%, #059669 50%, #34d399 100%)',
-        btnShadow: '0 0 35px rgba(16, 185, 129, 0.7)',
-        btnTextColor: '#ffffff',
-        glowRing: 'radial-gradient(circle, rgba(16, 185, 129, 0.7) 0%, rgba(5, 150, 105, 0.35) 60%, transparent 80%)',
-        activeChipBg: 'linear-gradient(135deg, #10b981, #059669)',
-        activeChipText: '#ffffff',
-        activeChipShadow: '0 0 15px rgba(16, 185, 129, 0.5)',
         inactiveChipBg: 'rgba(16, 185, 129, 0.08)',
-        inactiveChipBorder: 'rgba(16, 185, 129, 0.22)',
-        inactiveChipText: '#a7f3d0',
         activeTrackBg: 'rgba(6, 95, 70, 0.28)',
         activeTrackBorder: 'rgba(16, 185, 129, 0.4)',
         activeTrackShadow: '0 0 20px rgba(16, 185, 129, 0.2)',
@@ -19922,27 +19798,7 @@
         activeTrackBtnText: '#ffffff'
       },
       amethyst: {
-        cardBg: 'radial-gradient(ellipse at 80% 20%, rgba(168, 85, 247, 0.38) 0%, rgba(109, 40, 217, 0.22) 50%, rgba(8, 6, 16, 0.96) 90%)',
-        cardBorder: 'rgba(168, 85, 247, 0.32)',
-        cardShadow: '0 20px 60px -15px rgba(168, 85, 247, 0.35)',
-        blob1: 'radial-gradient(circle, rgba(168, 85, 247, 0.55) 0%, rgba(192, 132, 252, 0.32) 50%, transparent 70%)',
-        blob2: 'radial-gradient(circle, rgba(109, 40, 217, 0.45) 0%, rgba(76, 29, 149, 0.28) 60%, transparent 70%)',
-        aiMixBg: 'rgba(168, 85, 247, 0.22)',
-        aiMixText: '#d8b4fe',
-        aiMixBorder: 'rgba(168, 85, 247, 0.45)',
-        statusBg: 'rgba(168, 85, 247, 0.16)',
-        statusText: '#e9d5ff',
-        statusBorder: 'rgba(168, 85, 247, 0.28)',
-        btnGradient: 'linear-gradient(135deg, #a855f7 0%, #7c3aed 50%, #c084fc 100%)',
-        btnShadow: '0 0 35px rgba(168, 85, 247, 0.7)',
-        btnTextColor: '#ffffff',
-        glowRing: 'radial-gradient(circle, rgba(168, 85, 247, 0.7) 0%, rgba(109, 40, 217, 0.35) 60%, transparent 80%)',
-        activeChipBg: 'linear-gradient(135deg, #a855f7, #7c3aed)',
-        activeChipText: '#ffffff',
-        activeChipShadow: '0 0 15px rgba(168, 85, 247, 0.5)',
         inactiveChipBg: 'rgba(168, 85, 247, 0.08)',
-        inactiveChipBorder: 'rgba(168, 85, 247, 0.22)',
-        inactiveChipText: '#e9d5ff',
         activeTrackBg: 'rgba(109, 40, 217, 0.28)',
         activeTrackBorder: 'rgba(168, 85, 247, 0.4)',
         activeTrackShadow: '0 0 20px rgba(168, 85, 247, 0.2)',
@@ -19951,27 +19807,7 @@
         activeTrackBtnText: '#ffffff'
       },
       sunset: {
-        cardBg: 'radial-gradient(ellipse at 80% 20%, rgba(249, 115, 22, 0.38) 0%, rgba(244, 63, 94, 0.22) 50%, rgba(14, 8, 14, 0.96) 90%)',
-        cardBorder: 'rgba(249, 115, 22, 0.32)',
-        cardShadow: '0 20px 60px -15px rgba(249, 115, 22, 0.35)',
-        blob1: 'radial-gradient(circle, rgba(249, 115, 22, 0.55) 0%, rgba(251, 191, 36, 0.32) 50%, transparent 70%)',
-        blob2: 'radial-gradient(circle, rgba(244, 63, 94, 0.45) 0%, rgba(217, 70, 239, 0.28) 60%, transparent 70%)',
-        aiMixBg: 'rgba(249, 115, 22, 0.22)',
-        aiMixText: '#fdba74',
-        aiMixBorder: 'rgba(249, 115, 22, 0.45)',
-        statusBg: 'rgba(249, 115, 22, 0.16)',
-        statusText: '#fed7aa',
-        statusBorder: 'rgba(249, 115, 22, 0.28)',
-        btnGradient: 'linear-gradient(135deg, #f97316 0%, #f43f5e 50%, #fbbf24 100%)',
-        btnShadow: '0 0 35px rgba(249, 115, 22, 0.7)',
-        btnTextColor: '#ffffff',
-        glowRing: 'radial-gradient(circle, rgba(249, 115, 22, 0.7) 0%, rgba(244, 63, 94, 0.35) 60%, transparent 80%)',
-        activeChipBg: 'linear-gradient(135deg, #f97316, #f43f5e)',
-        activeChipText: '#ffffff',
-        activeChipShadow: '0 0 15px rgba(249, 115, 22, 0.5)',
         inactiveChipBg: 'rgba(249, 115, 22, 0.08)',
-        inactiveChipBorder: 'rgba(249, 115, 22, 0.22)',
-        inactiveChipText: '#fed7aa',
         activeTrackBg: 'rgba(244, 63, 94, 0.26)',
         activeTrackBorder: 'rgba(249, 115, 22, 0.4)',
         activeTrackShadow: '0 0 20px rgba(249, 115, 22, 0.2)',
@@ -19980,27 +19816,7 @@
         activeTrackBtnText: '#ffffff'
       },
       midnight: {
-        cardBg: 'radial-gradient(ellipse at 80% 20%, rgba(59, 130, 246, 0.38) 0%, rgba(30, 58, 138, 0.22) 50%, rgba(6, 9, 20, 0.96) 90%)',
-        cardBorder: 'rgba(59, 130, 246, 0.32)',
-        cardShadow: '0 20px 60px -15px rgba(59, 130, 246, 0.35)',
-        blob1: 'radial-gradient(circle, rgba(59, 130, 246, 0.55) 0%, rgba(56, 189, 248, 0.32) 50%, transparent 70%)',
-        blob2: 'radial-gradient(circle, rgba(30, 58, 138, 0.45) 0%, rgba(29, 78, 216, 0.28) 60%, transparent 70%)',
-        aiMixBg: 'rgba(59, 130, 246, 0.22)',
-        aiMixText: '#93c5fd',
-        aiMixBorder: 'rgba(59, 130, 246, 0.45)',
-        statusBg: 'rgba(59, 130, 246, 0.16)',
-        statusText: '#bfdbfe',
-        statusBorder: 'rgba(59, 130, 246, 0.28)',
-        btnGradient: 'linear-gradient(135deg, #3b82f6 0%, #1d4ed8 50%, #38bdf8 100%)',
-        btnShadow: '0 0 35px rgba(59, 130, 246, 0.7)',
-        btnTextColor: '#ffffff',
-        glowRing: 'radial-gradient(circle, rgba(59, 130, 246, 0.7) 0%, rgba(30, 58, 138, 0.35) 60%, transparent 80%)',
-        activeChipBg: 'linear-gradient(135deg, #3b82f6, #1d4ed8)',
-        activeChipText: '#ffffff',
-        activeChipShadow: '0 0 15px rgba(59, 130, 246, 0.5)',
         inactiveChipBg: 'rgba(59, 130, 246, 0.08)',
-        inactiveChipBorder: 'rgba(59, 130, 246, 0.22)',
-        inactiveChipText: '#bfdbfe',
         activeTrackBg: 'rgba(30, 58, 138, 0.28)',
         activeTrackBorder: 'rgba(59, 130, 246, 0.4)',
         activeTrackShadow: '0 0 20px rgba(59, 130, 246, 0.2)',
@@ -20009,27 +19825,7 @@
         activeTrackBtnText: '#ffffff'
       },
       oled: {
-        cardBg: 'radial-gradient(ellipse at 80% 20%, rgba(255, 255, 255, 0.1) 0%, rgba(255, 255, 255, 0.02) 50%, #000000 90%)',
-        cardBorder: 'rgba(255, 255, 255, 0.2)',
-        cardShadow: '0 20px 60px -15px rgba(0, 0, 0, 1)',
-        blob1: 'radial-gradient(circle, rgba(255, 255, 255, 0.14) 0%, rgba(255, 255, 255, 0.03) 50%, transparent 70%)',
-        blob2: 'radial-gradient(circle, rgba(255, 255, 255, 0.09) 0%, rgba(255, 255, 255, 0.02) 60%, transparent 70%)',
-        aiMixBg: 'rgba(255, 255, 255, 0.14)',
-        aiMixText: '#ffffff',
-        aiMixBorder: 'rgba(255, 255, 255, 0.3)',
-        statusBg: 'rgba(255, 255, 255, 0.08)',
-        statusText: '#f5f5f5',
-        statusBorder: 'rgba(255, 255, 255, 0.18)',
-        btnGradient: 'linear-gradient(135deg, #ffffff 0%, #e2e8f0 60%, #cbd5e1 100%)',
-        btnShadow: '0 0 35px rgba(255, 255, 255, 0.55)',
-        btnTextColor: '#000000',
-        glowRing: 'radial-gradient(circle, rgba(255, 255, 255, 0.45) 0%, rgba(255, 255, 255, 0.12) 60%, transparent 80%)',
-        activeChipBg: 'linear-gradient(135deg, #ffffff, #e2e8f0)',
-        activeChipText: '#000000',
-        activeChipShadow: '0 0 15px rgba(255, 255, 255, 0.35)',
         inactiveChipBg: 'rgba(255, 255, 255, 0.06)',
-        inactiveChipBorder: 'rgba(255, 255, 255, 0.15)',
-        inactiveChipText: '#e5e5e5',
         activeTrackBg: 'rgba(255, 255, 255, 0.12)',
         activeTrackBorder: 'rgba(255, 255, 255, 0.25)',
         activeTrackShadow: '0 0 20px rgba(255, 255, 255, 0.1)',
@@ -20038,27 +19834,7 @@
         activeTrackBtnText: '#000000'
       },
       light: {
-        cardBg: '#ffffff',
-        cardBorder: 'rgba(226, 232, 240, 0.95)',
-        cardShadow: '0 10px 30px -10px rgba(99, 102, 241, 0.12), 0 4px 12px rgba(0, 0, 0, 0.04)',
-        blob1: 'radial-gradient(circle, rgba(99, 102, 241, 0.22) 0%, rgba(99, 102, 241, 0.08) 50%, transparent 70%)',
-        blob2: 'radial-gradient(circle, rgba(99, 102, 241, 0.15) 0%, rgba(99, 102, 241, 0.04) 60%, transparent 70%)',
-        aiMixBg: 'rgba(241, 245, 249, 0.95)',
-        aiMixText: '#334155',
-        aiMixBorder: 'rgba(226, 232, 240, 1)',
-        statusBg: 'rgba(241, 245, 249, 0.95)',
-        statusText: '#334155',
-        statusBorder: 'rgba(226, 232, 240, 1)',
-        btnGradient: 'linear-gradient(135deg, #6366f1 0%, #4f46e5 100%)',
-        btnShadow: '0 8px 25px rgba(99, 102, 241, 0.42)',
-        btnTextColor: '#ffffff',
-        glowRing: 'radial-gradient(circle, rgba(99, 102, 241, 0.38) 0%, rgba(99, 102, 241, 0.12) 60%, transparent 80%)',
-        activeChipBg: 'linear-gradient(135deg, #6366f1, #4f46e5)',
-        activeChipText: '#ffffff',
-        activeChipShadow: '0 4px 12px rgba(99, 102, 241, 0.32)',
         inactiveChipBg: '#f1f5f9',
-        inactiveChipBorder: '#e2e8f0',
-        inactiveChipText: '#475569',
         activeTrackBg: 'rgba(99, 102, 241, 0.08)',
         activeTrackBorder: 'rgba(99, 102, 241, 0.30)',
         activeTrackShadow: '0 2px 8px rgba(99, 102, 241, 0.10)',
@@ -20067,194 +19843,22 @@
         activeTrackBtnText: '#ffffff'
       }
     };
-
-    function updateWaveTheme(themeKey) {
-      if (!themeKey || !Object.hasOwn(waveThemes, themeKey)) themeKey = currentThemeKey || 'wine';
-      let wt = waveThemes[themeKey] || waveThemes.wine;
-      const isLight = themeKey === 'light' || (themeKey === 'custom' && typeof settingsView !== 'undefined' && settingsView?.customIsLight?.());
-      let acc = currentAccent || (appConfig && appConfig.accent_color) || '#6366f1';
-      const isWhiteAcc = (acc.toLowerCase() === '#ffffff' || acc.toLowerCase() === '#fff' || acc.toLowerCase() === '#f8fafc');
-      const isBlackAcc = (acc.toLowerCase() === '#000000' || acc.toLowerCase() === '#0f172a');
-
-      if (themeKey === 'light') {
-
-        function hexToRgba(hex, alpha) {
-          let clean = (hex || '').replace('#', '');
-          if (clean.length === 3) clean = clean.split('').map(c => c + c).join('');
-          if (clean.length !== 6) return 'rgba(99, 102, 241, ' + alpha + ')';
-          const r = parseInt(clean.substring(0, 2), 16) || 0;
-          const g = parseInt(clean.substring(2, 4), 16) || 0;
-          const b = parseInt(clean.substring(4, 6), 16) || 0;
-          return 'rgba(' + r + ', ' + g + ', ' + b + ', ' + alpha + ')';
-        }
-
-        function shiftDarker(hex, percent) {
-          let clean = (hex || '').replace('#', '');
-          if (clean.length === 3) clean = clean.split('').map(c => c + c).join('');
-          if (clean.length !== 6) return hex;
-          let r = Math.max(0, Math.floor((parseInt(clean.substring(0, 2), 16) || 0) * (1 - percent / 100)));
-          let g = Math.max(0, Math.floor((parseInt(clean.substring(2, 4), 16) || 0) * (1 - percent / 100)));
-          let b = Math.max(0, Math.floor((parseInt(clean.substring(4, 6), 16) || 0) * (1 - percent / 100)));
-          return '#' + r.toString(16).padStart(2, '0') + g.toString(16).padStart(2, '0') + b.toString(16).padStart(2, '0');
-        }
-
-        function getContrast(hex) {
-          let clean = (hex || '').replace('#', '');
-          if (clean.length === 3) clean = clean.split('').map(c => c + c).join('');
-          if (clean.length !== 6) return '#ffffff';
-          const r = parseInt(clean.substring(0, 2), 16) || 0;
-          const g = parseInt(clean.substring(2, 4), 16) || 0;
-          const b = parseInt(clean.substring(4, 6), 16) || 0;
-          const yiq = ((r * 299) + (g * 587) + (b * 114)) / 1000;
-          return (yiq >= 170) ? '#0f172a' : '#ffffff';
-        }
-
-        const darkAcc = shiftDarker(acc, 18);
-        const textCol = getContrast(acc);
-
-        if (isWhiteAcc) {
-          wt = {
-            cardBg: '#ffffff',
-            cardBorder: 'rgba(226, 232, 240, 1)',
-            cardShadow: '0 10px 30px -10px rgba(0, 0, 0, 0.08), 0 4px 12px rgba(0, 0, 0, 0.04)',
-            blob1: 'radial-gradient(circle, rgba(226, 232, 240, 0.7) 0%, rgba(203, 213, 225, 0.3) 50%, transparent 70%)',
-            blob2: 'radial-gradient(circle, rgba(241, 245, 249, 0.8) 0%, rgba(226, 232, 240, 0.4) 60%, transparent 70%)',
-            aiMixBg: 'rgba(241, 245, 249, 0.95)',
-            aiMixText: '#334155',
-            aiMixBorder: 'rgba(226, 232, 240, 1)',
-            statusBg: 'rgba(241, 245, 249, 0.95)',
-            statusText: '#334155',
-            statusBorder: 'rgba(226, 232, 240, 1)',
-            btnGradient: 'linear-gradient(180deg, #ffffff 0%, #f8fafc 100%)',
-            btnShadow: '0 10px 25px -4px rgba(15, 23, 42, 0.16), 0 4px 10px -2px rgba(15, 23, 42, 0.08)',
-            btnTextColor: '#0f172a',
-            glowRing: 'radial-gradient(circle, rgba(148, 163, 184, 0.28) 0%, rgba(226, 232, 240, 0.1) 60%, transparent 80%)',
-            activeChipBg: '#ffffff',
-            activeChipText: '#0f172a',
-            activeChipShadow: '0 2px 8px rgba(15, 23, 42, 0.10)',
-            inactiveChipBg: '#f1f5f9',
-            inactiveChipBorder: '#e2e8f0',
-            inactiveChipText: '#64748b',
-            activeTrackBg: '#f1f5f9',
-            activeTrackBorder: '#cbd5e1',
-            activeTrackShadow: '0 2px 8px rgba(0, 0, 0, 0.05)',
-            activeTrackTitle: '#0f172a',
-            activeTrackBtn: 'linear-gradient(180deg, #ffffff 0%, #f8fafc 100%)',
-            activeTrackBtnText: '#0f172a'
-          };
-        } else if (isBlackAcc) {
-          wt = {
-            cardBg: '#ffffff',
-            cardBorder: 'rgba(226, 232, 240, 0.95)',
-            cardShadow: '0 10px 30px -10px rgba(0, 0, 0, 0.10), 0 4px 12px rgba(0, 0, 0, 0.04)',
-            blob1: 'radial-gradient(circle, rgba(15, 23, 42, 0.14) 0%, rgba(15, 23, 42, 0.04) 50%, transparent 70%)',
-            blob2: 'radial-gradient(circle, rgba(30, 41, 59, 0.10) 0%, rgba(30, 41, 59, 0.02) 60%, transparent 70%)',
-            aiMixBg: 'rgba(241, 245, 249, 0.95)',
-            aiMixText: '#334155',
-            aiMixBorder: 'rgba(226, 232, 240, 1)',
-            statusBg: 'rgba(241, 245, 249, 0.95)',
-            statusText: '#334155',
-            statusBorder: 'rgba(226, 232, 240, 1)',
-            btnGradient: 'linear-gradient(135deg, #1e293b 0%, #0f172a 100%)',
-            btnShadow: '0 8px 24px rgba(15, 23, 42, 0.35)',
-            btnTextColor: '#ffffff',
-            glowRing: 'radial-gradient(circle, rgba(15, 23, 42, 0.25) 0%, rgba(15, 23, 42, 0.06) 60%, transparent 80%)',
-            activeChipBg: 'linear-gradient(135deg, #1e293b, #0f172a)',
-            activeChipText: '#ffffff',
-            activeChipShadow: '0 4px 12px rgba(15, 23, 42, 0.25)',
-            inactiveChipBg: '#f1f5f9',
-            inactiveChipBorder: '#e2e8f0',
-            inactiveChipText: '#475569',
-            activeTrackBg: 'rgba(15, 23, 42, 0.06)',
-            activeTrackBorder: 'rgba(15, 23, 42, 0.20)',
-            activeTrackShadow: '0 2px 8px rgba(15, 23, 42, 0.08)',
-            activeTrackTitle: '#0f172a',
-            activeTrackBtn: 'linear-gradient(135deg, #1e293b, #0f172a)',
-            activeTrackBtnText: '#ffffff'
-          };
-        } else {
-          wt = {
-            cardBg: '#ffffff',
-            cardBorder: 'rgba(226, 232, 240, 0.95)',
-            cardShadow: '0 10px 30px -10px ' + hexToRgba(acc, 0.12) + ', 0 4px 12px rgba(0, 0, 0, 0.04)',
-            blob1: 'radial-gradient(circle, ' + hexToRgba(acc, 0.22) + ' 0%, ' + hexToRgba(acc, 0.08) + ' 50%, transparent 70%)',
-            blob2: 'radial-gradient(circle, ' + hexToRgba(acc, 0.15) + ' 0%, ' + hexToRgba(acc, 0.04) + ' 60%, transparent 70%)',
-            aiMixBg: 'rgba(241, 245, 249, 0.95)',
-            aiMixText: '#334155',
-            aiMixBorder: 'rgba(226, 232, 240, 1)',
-            statusBg: 'rgba(241, 245, 249, 0.95)',
-            statusText: '#334155',
-            statusBorder: 'rgba(226, 232, 240, 1)',
-            btnGradient: 'linear-gradient(135deg, ' + acc + ' 0%, ' + darkAcc + ' 100%)',
-            btnShadow: '0 8px 25px ' + hexToRgba(acc, 0.42),
-            btnTextColor: textCol,
-            glowRing: 'radial-gradient(circle, ' + hexToRgba(acc, 0.38) + ' 0%, ' + hexToRgba(acc, 0.12) + ' 60%, transparent 80%)',
-            activeChipBg: 'linear-gradient(135deg, ' + acc + ', ' + darkAcc + ')',
-            activeChipText: textCol,
-            activeChipShadow: '0 4px 12px ' + hexToRgba(acc, 0.32),
-            inactiveChipBg: '#f1f5f9',
-            inactiveChipBorder: '#e2e8f0',
-            inactiveChipText: '#475569',
-            activeTrackBg: hexToRgba(acc, 0.08),
-            activeTrackBorder: hexToRgba(acc, 0.30),
-            activeTrackShadow: '0 2px 8px ' + hexToRgba(acc, 0.10),
-            activeTrackTitle: (getContrast(acc) === '#0f172a' ? '#0f172a' : acc),
-            activeTrackBtn: 'linear-gradient(135deg, ' + acc + ', ' + darkAcc + ')',
-            activeTrackBtnText: textCol
-          };
-        }
+    // A fan of curves shares one gradient. Build it only once.
+    function drawWaveLines() {
+      const lines = document.getElementById('wave-lines');
+      if (!lines || lines.childElementCount) return;
+      for (let i = 0; i <= 42; i++) {
+        const t = i / 42;
+        const path = document.createElementNS(lines.namespaceURI, 'path');
+        path.setAttribute('d', `M0 125 C180 ${210 - 240*t} 220 ${-130 + 550*t} 390 ${110 - 46*t}
+          S580 ${290 - 310*t} 690 ${88 + 50*t} S820 ${-80 + 300*t} 880 90`);
+        path.setAttribute('opacity', 0.22 + 0.58 * t);
+        lines.appendChild(path);
       }
+    }
 
-      const card = document.getElementById('wave-hero-card');
-      const blob1 = document.getElementById('wave-bg-blob');
-      const blob2 = document.getElementById('wave-bg-blob-2');
-      const aiMix = document.getElementById('wave-aimix-badge');
-      const statusCont = document.getElementById('wave-stream-indicator-container');
-      const waveBtn = document.getElementById('wave-main-btn');
-      const glowRing = document.getElementById('wave-glow-ring');
-      const titleEl = document.getElementById('wave-card-title');
-      const descEl = document.getElementById('wave-card-desc');
-      const feedTitleEl = document.getElementById('wave-feed-title');
-      const playSvg = document.getElementById('wave-play-svg');
-      const pauseSvg = document.getElementById('wave-pause-svg');
-
-      if (card) {
-        card.style.background = wt.cardBg;
-        card.style.borderColor = wt.cardBorder;
-        card.style.boxShadow = wt.cardShadow;
-      }
-      if (blob1) blob1.style.background = wt.blob1;
-      if (blob2) blob2.style.background = wt.blob2;
-
-      if (aiMix) {
-        aiMix.style.background = wt.aiMixBg;
-        aiMix.style.color = wt.aiMixText;
-        aiMix.style.borderColor = wt.aiMixBorder;
-      }
-
-      if (statusCont) {
-        statusCont.style.background = wt.statusBg;
-        statusCont.style.color = wt.statusText;
-        statusCont.style.borderColor = wt.statusBorder;
-      }
-
-      if (waveBtn) {
-        waveBtn.style.background = wt.btnGradient;
-        waveBtn.style.boxShadow = wt.btnShadow;
-        waveBtn.style.border = (isLight && isWhiteAcc) ? '1px solid rgba(0, 0, 0, 0.12)' : 'none';
-      }
-
-      if (playSvg) playSvg.style.fill = wt.btnTextColor;
-      if (pauseSvg) pauseSvg.style.fill = wt.btnTextColor;
-
-      if (glowRing) {
-        glowRing.style.background = wt.glowRing;
-      }
-
-      // Typography adjustments for light vs dark theme
-      if (titleEl) titleEl.style.color = isLight ? '#0f172a' : '#ffffff';
-      if (descEl) descEl.style.color = isLight ? '#475569' : 'rgba(212, 212, 216, 0.85)';
-      if (feedTitleEl) feedTitleEl.style.color = isLight ? '#0f172a' : '#e4e4e7';
+    function updateWaveTheme() {
+      drawWaveLines();
       if (typeof renderHiddenDislikesModal === 'function') {
         const modal = document.getElementById('hidden-dislikes-modal');
         if (modal && !modal.classList.contains('hidden')) {
@@ -20262,20 +19866,8 @@
         }
       }
 
-      // Update mood chips
       document.querySelectorAll('.wave-mood-chip').forEach(chip => {
-        const isCurrentActive = chip.getAttribute('data-mood') === waveCurrentMood;
-        if (isCurrentActive) {
-          chip.style.background = wt.activeChipBg;
-          chip.style.color = wt.activeChipText;
-          chip.style.boxShadow = wt.activeChipShadow;
-          chip.style.borderColor = (isLight && isWhiteAcc) ? '#0f172a' : 'transparent';
-        } else {
-          chip.style.background = wt.inactiveChipBg;
-          chip.style.color = wt.inactiveChipText;
-          chip.style.borderColor = wt.inactiveChipBorder;
-          chip.style.boxShadow = 'none';
-        }
+        chip.setAttribute('aria-pressed', String(chip.dataset.mood === waveCurrentMood));
       });
 
       syncWavePlayButton(isPlaying);
@@ -20284,49 +19876,14 @@
     window.updateWaveTheme = updateWaveTheme;
 
     function syncWavePlayButton(playing) {
-      const playSvg = document.getElementById('wave-play-svg');
-      const pauseSvg = document.getElementById('wave-pause-svg');
-      const waveBtn = document.getElementById('wave-main-btn');
-      const subtext = document.getElementById('wave-btn-subtext');
-      const streamIndicator = document.getElementById('wave-stream-indicator');
-      const glowRing = document.getElementById('wave-glow-ring');
-      const wt = waveThemes[currentThemeKey || 'wine'] || waveThemes.wine;
-      const isLight = document.documentElement.classList.contains('light');
-      const isRealWave = isWaveActive && currentStationUrn === "my_wave";
-
-      if (isRealWave && playing) {
-        if (playSvg) { playSvg.style.display = 'none'; playSvg.classList.add('hidden'); }
-        if (pauseSvg) { pauseSvg.style.display = 'block'; pauseSvg.classList.remove('hidden'); }
-        if (waveBtn) waveBtn.title = "Пауза";
-        if (subtext) {
-          subtext.textContent = "Играет";
-          subtext.style.color = wt.activeTrackTitle;
-          subtext.className = "text-xs font-semibold select-none transition-colors";
-        }
-        if (streamIndicator) streamIndicator.textContent = isWaveStarting ? "Подбираем треки..." : "В эфире";
-        if (glowRing) {
-          glowRing.style.background = wt.glowRing;
-          glowRing.className = "absolute -inset-2.5 rounded-full opacity-75 blur-xl animate-pulse pointer-events-none";
-        }
-      } else {
-        if (playSvg) { playSvg.style.display = 'block'; playSvg.classList.remove('hidden'); }
-        if (pauseSvg) { pauseSvg.style.display = 'none'; pauseSvg.classList.add('hidden'); }
-        if (waveBtn) {
-          waveBtn.title = isRealWave ? "Продолжить волну" : "Запустить волну";
-        }
-        if (subtext) {
-          subtext.textContent = isWaveStarting ? "Подбор..." : (isRealWave ? "На паузе" : "Моя волна");
-          subtext.style.color = isLight ? '#64748b' : '#a3a3a3';
-          subtext.className = "text-xs font-medium select-none transition-colors";
-        }
-        if (streamIndicator) {
-          streamIndicator.textContent = isWaveStarting ? "Подбираем треки..." : (isRealWave ? "На паузе" : "Готов к эфиру");
-        }
-        if (glowRing) {
-          glowRing.style.background = wt.glowRing;
-          glowRing.className = "absolute -inset-1.5 rounded-full opacity-30 blur-md pointer-events-none";
-        }
-      }
+      const active = isWaveActive && currentStationUrn === "my_wave";
+      const live = active && playing;
+      const button = document.getElementById('wave-main-btn');
+      button.title = live ? 'Пауза' : active ? 'Продолжить волну' : 'Запустить волну';
+      button.setAttribute('aria-label', button.title);
+      document.getElementById('wave-hero-card').classList.toggle('is-live', Boolean(live));
+      document.getElementById('wave-stream-indicator').textContent = isWaveStarting
+        ? 'Подбираем треки…' : live ? 'В эфире' : active ? 'На паузе' : 'Готов к эфиру';
     }
 
     function waveRowIconHtml(idx, wt, isCurrent, isThisPlaying, isLight) {
@@ -20398,10 +19955,10 @@
       if (!isWaveActive || currentStationUrn !== "my_wave" || !currentQueue || currentQueue.length === 0) {
         container.innerHTML = `
           <div class="text-center py-12 text-xs ${isLight ? 'text-slate-400' : 'text-neutral-500'}">
-            Нажмите кнопку запуска, чтобы сгенерировать умную волну по вашему вкусу.
+            Выберите настроение и нажмите ▶, чтобы начать слушать.
           </div>
         `;
-        if (countEl) countEl.textContent = "0 треков";
+        if (countEl) countEl.textContent = "0";
         return;
       }
 
@@ -20431,7 +19988,7 @@
         });
       }
 
-      if (countEl) countEl.textContent = `${currentQueue.length} треков в потоке`;
+      if (countEl) countEl.textContent = String(currentQueue.length);
       container.innerHTML = '';
       const frag = document.createDocumentFragment();
       const maxWindow = 35;
@@ -20506,25 +20063,11 @@
       }
     }
 
-    async function setWaveMood(btn, mood) {
+    async function setWaveMood(_button, mood) {
       const normalized = WaveEngine.normalizeWaveMood(mood);
       waveCurrentMood = normalized;
       window.waveCurrentMood = normalized;
-      const wt = waveThemes[currentThemeKey || 'wine'] || waveThemes.wine;
-      document.querySelectorAll('.wave-mood-chip').forEach(b => {
-        b.style.background = wt.inactiveChipBg;
-        b.style.color = wt.inactiveChipText;
-        b.style.borderColor = wt.inactiveChipBorder;
-        b.style.boxShadow = 'none';
-      });
-      if (typeof updateWaveTheme === 'function') {
-        updateWaveTheme(currentThemeKey);
-      } else if (btn) {
-        btn.style.background = wt.activeChipBg;
-        btn.style.color = wt.activeChipText;
-        btn.style.boxShadow = wt.activeChipShadow;
-        btn.style.borderColor = 'transparent';
-      }
+      updateWaveTheme();
       if (isWaveActive || waveDesiredActive) {
         await startWave(normalized);
       }
