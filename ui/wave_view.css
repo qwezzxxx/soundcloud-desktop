@@ -178,15 +178,6 @@
 }
 #tab-wave button:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
 #tab-wave #wave-main-btn:focus-visible { outline-color: var(--radio-ink); }
-#tab-wave .wave-feed { margin-top: 10px; }
-#wave-feed-title { color: var(--wave-ink); font-size: 18px; font-weight: 730; letter-spacing: -.03em; }
-#tab-wave #wave-queue-count {
-  padding: 2px 8px;
-  background: var(--wave-surface);
-  border-radius: 20px;
-  color: var(--wave-muted);
-  font-weight: 600;
-}
 #tab-wave #wave-feed-refresh {
   background: var(--wave-surface);
   box-shadow: inset 0 0 0 1px var(--wave-line);
@@ -196,7 +187,7 @@
 #tab-wave #wave-track-list {
   padding-top: 6px;
   border-top: 1px solid var(--wave-line);
-  margin-top: 7px;
+  margin-top: 10px;
 }
 #wave-track-list .wave-track-item {
   margin: 0;

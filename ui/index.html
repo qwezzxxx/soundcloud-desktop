@@ -5822,17 +5822,9 @@
         </div>
 
         <!-- Секция: Список треков волны -->
-        <div class="wave-feed space-y-3">
-          <h3 id="wave-feed-title" class="px-1 text-sm font-semibold flex items-center gap-2 transition-colors">
-            <span>Эфир волны</span>
-            <span id="wave-queue-count" class="text-xs">0</span>
-          </h3>
-
-          <!-- Контейнер треков волны -->
-          <div id="wave-track-list" class="space-y-1">
-            <div class="text-center py-12 text-xs text-neutral-500">
-              Нажмите «Запустить волну», чтобы сформировать поток музыки по вашему вкусу.
-            </div>
+        <div id="wave-track-list" class="space-y-1">
+          <div class="text-center py-12 text-xs text-neutral-500">
+            Нажмите «Запустить волну», чтобы сформировать поток музыки по вашему вкусу.
           </div>
         </div>
 
@@ -19789,7 +19781,6 @@
 
     function renderWaveTrackList(animateRefresh = false) {
       const container = document.getElementById('wave-track-list');
-      const countEl = document.getElementById('wave-queue-count');
       if (!container) return;
       const waveTab = document.getElementById('tab-wave');
       if (!animateRefresh && waveTab && !waveTab.classList.contains('active')) return;
@@ -19803,7 +19794,6 @@
             Выберите настроение и нажмите ▶, чтобы начать слушать.
           </div>
         `;
-        if (countEl) countEl.textContent = "0";
         return;
       }
 
@@ -19833,7 +19823,6 @@
         });
       }
 
-      if (countEl) countEl.textContent = String(currentQueue.length);
       container.innerHTML = '';
       const frag = document.createDocumentFragment();
       const maxWindow = 35;
