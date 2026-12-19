@@ -162,6 +162,13 @@ function applyTheme(theme){
  }
  const tokens={base,panel,ink,muted,surface,'outer-ink':ink,
   line:'color-mix(in srgb,var(--ink) 20%,transparent)'};
+ const hero=$('wave-hero-card');
+ if(hero){
+  hero.style.setProperty('--radio-base',base);
+  hero.style.setProperty('--radio-mid',themeSamples[theme][0]);
+  hero.style.setProperty('--radio-tip',themeSamples[theme][1]);
+  hero.style.setProperty('--radio-ink',ink);
+ }
  const login=$('login-modal');
  const artistAlbums=$('artist-albums-section');
  const offline=$('tab-offline');

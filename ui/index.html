@@ -5773,11 +5773,11 @@
           <svg class="wave-art" viewBox="0 0 800 200" preserveAspectRatio="none" aria-hidden="true">
             <defs>
               <linearGradient id="wave-spectrum">
-                <stop stop-color="#7d83ff" stop-opacity="0"/>
-                <stop offset=".32" stop-color="#888aff"/>
-                <stop offset=".58" stop-color="#eba3ff"/>
-                <stop offset=".8" stop-color="#ff97bf"/>
-                <stop offset="1" stop-color="#ffd395"/>
+                <stop style="stop-color: var(--radio-line)" stop-opacity="0"/>
+                <stop offset=".32" style="stop-color: var(--radio-line)"/>
+                <stop offset=".58" style="stop-color: var(--radio-ink)"/>
+                <stop offset=".8" style="stop-color: var(--radio-line)"/>
+                <stop offset="1" style="stop-color: color-mix(in srgb, var(--accent) 45%, var(--radio-ink))"/>
               </linearGradient>
             </defs>
             <g id="wave-lines" fill="none" stroke="url(#wave-spectrum)"></g>
@@ -19843,22 +19843,64 @@
         activeTrackBtnText: '#ffffff'
       }
     };
-    // A fan of curves shares one gradient. Build it only once.
-    function drawWaveLines() {
-      const lines = document.getElementById('wave-lines');
-      if (!lines || lines.childElementCount) return;
+    // Reuse the footer spectrum and its 30 Hz clock for both audio backends.
+    const waveLines = document.getElementById('wave-lines');
+    let waveBannerVisible = false;
+    new IntersectionObserver(([entry]) => {
+      waveBannerVisible = entry.isIntersecting;
+    }).observe(document.getElementById('wave-hero-card'));
+    const reduceWaveMotion = matchMedia('(prefers-reduced-motion: reduce)');
+    let wavePhase = 0;
+    let wavePulse = 0;
+    let waveMoving = false;
+
+    function drawWaveLines(bass = 0, mid = 0, treble = 0) {
+      const sway = Math.sin(wavePhase) * (22 * mid + 12 * bass);
+      const lift = Math.sin(wavePhase * 1.6) * (18 * treble + 12 * mid);
+      const spread = 0.84 + 0.32 * bass + 0.42 * wavePulse;
+      const x = Math.round(390 + sway);
+      const y = Math.round(87 + lift - 35 * wavePulse);
       for (let i = 0; i <= 42; i++) {
         const t = i / 42;
-        const path = document.createElementNS(lines.namespaceURI, 'path');
-        path.setAttribute('d', `M0 125 C180 ${210 - 240*t} 220 ${-130 + 550*t} 390 ${110 - 46*t}
-          S580 ${290 - 310*t} 690 ${88 + 50*t} S820 ${-80 + 300*t} 880 90`);
-        path.setAttribute('opacity', 0.22 + 0.58 * t);
-        lines.appendChild(path);
+        let path = waveLines.children[i];
+        if (!path) {
+          path = document.createElementNS(waveLines.namespaceURI, 'path');
+          path.setAttribute('opacity', 0.22 + 0.58 * t);
+          waveLines.appendChild(path);
+        }
+        const crest = Math.round(145 + (t - .5) * 550 * spread + sway);
+        const trough = Math.round(135 - (t - .5) * 310 * (0.9 + 0.55 * mid) - lift);
+        const tail = Math.round(70 + (t - .5) * 300 * (1 + 0.6 * treble) + sway);
+        path.setAttribute('d', `M0 125 C180 ${Math.round(210 - 240*t)} 220 ${crest} ${x} ${y}
+          S580 ${trough} 690 ${Math.round(88 + 50*t - sway)} S820 ${tail} 880 90`);
       }
     }
 
-    function updateWaveTheme() {
+    function resetWaveMotion() {
+      if (!waveMoving) return;
+      waveMoving = false;
+      wavePhase = wavePulse = 0;
       drawWaveLines();
+    }
+
+    function animateWaveBanner(bands, dt) {
+      if (!waveBannerVisible || reduceWaveMotion.matches ||
+          audioEngine.muted || audioEngine.volume === 0) return resetWaveMotion();
+      const [low, upper, voice, presence, high, air] = bands;
+      const bass = low.level * .75 + upper.level * .25;
+      const mid = (voice.level + presence.level) / 2;
+      const treble = (high.level + air.level) / 2;
+      if (Math.max(bass, mid, treble) < .015) return resetWaveMotion();
+      // Emphasize attacks above the recent bass level, then let the crest relax.
+      const attack = Math.max(0, bass - (low.average * .75 + upper.average * .25) * .8);
+      wavePulse = Math.max(wavePulse * Math.exp(-dt / .14), Math.min(1, attack * 2.4));
+      wavePhase += dt * (3 * bass + 2 * mid + 4 * wavePulse);
+      waveMoving = true;
+      drawWaveLines(bass, mid, treble);
+    }
+
+    function updateWaveTheme() {
+      if (!waveLines.childElementCount) drawWaveLines();
       if (typeof renderHiddenDislikesModal === 'function') {
         const modal = document.getElementById('hidden-dislikes-modal');
         if (modal && !modal.classList.contains('hidden')) {
@@ -26772,6 +26814,7 @@
           displayedBands = null;
           lastWaveSample = 0;
         }
+        if (!playing || !visible || karaoke) resetWaveMotion();
         if (!playing || !visible) return;
         visualizerAnimFrameId = requestAnimationFrame(renderVisualizer);
         // Keep the spectrum in step with the 33 ms native audio samples.
@@ -26812,6 +26855,7 @@
                 band.level += (target - band.level) * (1 - Math.exp(-dt / response));
                 setBarY1(band, band.baseline - band.travel * band.level);
               });
+              if (!karaoke) animateWaveBanner(bands, dt);
               return;
             }
             let fftChunk = null;
@@ -26849,6 +26893,7 @@
                 band.level += (target - band.level) * (1 - Math.exp(-dt / response));
                 setBarY1(band, band.baseline - band.travel * band.level);
               });
+              if (!karaoke) animateWaveBanner(bands, dt);
               return;
             }
             const samples = linuxWaveSamples;
@@ -26883,6 +26928,9 @@
               band.level += (target - band.level) * smooth;
               setBarY1(band, band.baseline - band.travel * band.level * volume);
             });
+            if (!karaoke && samples?.length && Number.isFinite(duration) && duration > 0) {
+              animateWaveBanner(bands, dt);
+            } else resetWaveMotion();
             return;
           }
           analyserNode.getFloatFrequencyData(spectrumBins);
@@ -26902,6 +26950,7 @@
             band.level += (target - band.level) * (1 - Math.exp(-dt / response));
             setBarY1(band, band.baseline - band.travel * band.level);
           }
+          if (!karaoke) animateWaveBanner(bands, dt);
         }
       }
 
