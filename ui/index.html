@@ -4266,6 +4266,14 @@
   <link rel="stylesheet" href="profile.css">
   <link rel="stylesheet" href="wave_controls.css">
   <link rel="stylesheet" href="wave_view.css">
+  <style>
+    #lyrics-search-mode[aria-pressed="true"] {
+      background: var(--accent);
+      color: var(--accent-contrast);
+      border-color: transparent;
+    }
+    #lyrics-search-mode:hover { box-shadow: 0 0 0 2px var(--accent-glow); }
+  </style>
 <link rel="stylesheet" href="settings.css">
 <link rel="stylesheet" href="offline_library.css">
 </head>
@@ -5485,7 +5493,17 @@
 
 
 
-          <h1 class="text-xl font-bold text-white mb-3">Поиск музыки</h1>
+          <div class="flex items-center justify-between mb-3">
+            <h1 class="text-xl font-bold text-white">Поиск музыки</h1>
+            <button type="button" id="lyrics-search-mode" aria-pressed="false" aria-controls="tab-search-input"
+              class="inline-flex items-center gap-2 px-3 py-2 rounded-full text-xs font-semibold border border-current transition-colors"
+              title="Найти песню по строчке">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                <path d="M3 5h12M3 10h8M3 15h5M17 17V6l4 2"/><ellipse cx="14" cy="17" rx="3" ry="2.5"/>
+              </svg>
+              По словам
+            </button>
+          </div>
 
 
 
@@ -5573,7 +5591,7 @@
 
 
 
-        <div id="search-header-info" class="hidden items-center justify-between text-xs text-neutral-400">
+        <div id="search-header-info" role="status" class="hidden flex items-center justify-between text-xs text-neutral-400">
 
 
 
@@ -5701,7 +5719,7 @@
 
 
 
-            <p class="text-xs text-neutral-500 mt-1 max-w-xs">Введите название трека, исполнителя или альбом в поле выше</p>
+            <p id="search-hint" class="text-xs text-neutral-500 mt-1 max-w-xs">Введите название или исполнителя. Помните только строчку? Нажмите «По словам».</p>
 
 
 
@@ -9573,6 +9591,7 @@
 
 
 
+  <script src="lyric_search.js"></script>
   <script src="wave_engine.js"></script>
   <script src="settings.js"></script>
   <script src="offline_library.js"></script>
@@ -18527,8 +18546,114 @@
 
 
     let searchRevision = 0;
+    const lyricsModeButton = document.getElementById('lyrics-search-mode');
+    const searchHint = document.getElementById('search-hint');
+    const defaultHint = searchHint.textContent;
+    const defaultPlaceholder = tabSearchInput.placeholder;
+    let byLyrics = false;
+    const searchExcerpts = new Map();
+
+    function localLyricMatches(query) {
+      const matches = [];
+      const seen = new Set();
+      const library = [...currentQueue, ...recentlyPlayed.map(entry => entry.track), ...allTracks];
+      let stored;
+      try { stored = new Set(Object.keys(localStorage)); } catch (_) { stored = new Set(); }
+      for (const track of library) {
+        if (!track?.id || seen.has(track.id)) continue;
+        seen.add(track.id);
+        const custom = 'custom_lyrics_' + track.id;
+        let text;
+        if (stored.has(custom)) {
+          try { text = localStorage.getItem(custom); } catch (_) {}
+        }
+        if (!text && (stored.has(trackLyricsStorageKey(track)) || lyricsCache.has(trackLyricsKey(track)))) {
+          const cached = readTrackLyricsCache(track);
+          text = cached?.plainLyrics || cached?.syncedLyrics;
+        }
+        const found = LyricSearch.match(text, query);
+        if (found) matches.push({ track, ...found });
+      }
+      return matches;
+    }
+
+    async function performLyricSearch(q, revision) {
+      const status = document.getElementById('search-provider-status');
+      const count = document.getElementById('search-count-label');
+      const active = () => revision === searchRevision;
+      const message = text => {
+        status.textContent = text;
+        searchResultsList.replaceChildren();
+      };
+      currentSearchResults = [];
+      count.textContent = '';
+      if (q.length > 200) return message('Сократите запрос до одной или двух строчек');
+      const query = LyricSearch.words(q);
+      if (query.length < 2) return message('Введите хотя бы два слова из песни');
+      message('Ищем по словам…');
+      const matches = localLyricMatches(query);
+      function show(suggestions, pending = false) {
+        if (!active()) return;
+        matches.sort((a, b) => a.skipped - b.skipped);
+        searchExcerpts.clear();
+        for (const m of matches) searchExcerpts.set(m.track, m.excerpt);
+        const tracks = [...searchExcerpts.keys(), ...suggestions];
+        renderSearchResults(tracks);
+        count.textContent = tracks.length ? String(tracks.length) : '';
+        status.textContent = pending ? 'Проверяем тексты…' :
+          matches.length ? 'Нашли слова в тексте' : 'Возможные варианты · текст не подтверждён';
+        if (!tracks.length) message('Совпадений нет. Попробуйте другую строчку или несколько ключевых слов.');
+      }
+      if (matches.length) show([], true);
+      // Both catalogues accept lyric fragments. Verify the leading songs against actual lyrics.
+      const phrase = q.replace(/[«»“”"]/g, '').replace(/\s+/g, ' ').trim();
+      // One unavailable catalogue should not hold up the other or the local matches.
+      const lookup = async provider => {
+        let timer;
+        try {
+          const result = await Promise.race([
+            api.searchTracks(phrase, provider),
+            new Promise(resolve => { timer = setTimeout(() => resolve([]), 4500); })
+          ]);
+          return Array.isArray(result) ? result : [];
+        } catch (_) {
+          return [];
+        } finally {
+          clearTimeout(timer);
+        }
+      };
+      const [first, second] = await Promise.all([lookup('yandex'), lookup('spotify')]);
+      if (!active()) return;
+      const known = new Set(matches.map(m => LyricSearch.key(m.track)));
+      const candidates = LyricSearch.candidates(first, second).filter(t => !known.has(LyricSearch.key(t)));
+      if (!candidates.length) return show([]);
+      if (!matches.length) show(candidates, true);
+      const checked = await Promise.all(candidates.slice(0, 3).map(async track => {
+        const cached = readTrackLyricsCache(track);
+        const lyrics = matchedOriginalLyrics(cached, track) || await requestTrackLyrics(track);
+        const found = LyricSearch.match(lyrics?.plainLyrics || lyrics?.syncedLyrics, query);
+        return found && { track, ...found };
+      }));
+      if (!active()) return;
+      matches.push(...checked.filter(Boolean));
+      show(matches.length ? [] : candidates);
+    }
+
+    lyricsModeButton.addEventListener('click', () => {
+      byLyrics = !byLyrics;
+      clearTimeout(searchDebounce);
+      lyricsModeButton.setAttribute('aria-pressed', String(byLyrics));
+      tabSearchInput.placeholder = byLyrics ? 'Введите строчку или несколько слов из песни' : defaultPlaceholder;
+      searchHint.textContent = byLyrics ? 'Достаточно двух слов. Если помните больше, введите их по порядку.' : defaultHint;
+      searchResultsTitle.textContent = byLyrics ? 'Поиск по словам' : 'Результаты поиска';
+      performSearch(tabSearchInput.value);
+      tabSearchInput.focus();
+    });
+
     async function performSearch(query) {
       const revision = ++searchRevision;
+      searchExcerpts.clear();
+      document.getElementById('search-count-label').textContent = byLyrics ? '' : 'Multi-API Live';
       renderSearchArtistCard(null);
 
 
@@ -18632,6 +18757,16 @@
 
 
 
+
+      if (byLyrics) {
+        try {
+          await performLyricSearch(q, revision);
+        } catch (error) {
+          if (revision !== searchRevision) return;
+          document.getElementById('search-provider-status').textContent = 'Не удалось проверить тексты. Попробуйте ещё раз.';
+        }
+        return;
+      }
 
       const provNames = {
 
@@ -19230,7 +19365,7 @@
 
 
 
-            <div class="min-w-0 flex-1 pr-2">
+            <div class="search-track-info min-w-0 flex-1 pr-2">
 
 
 
@@ -19316,6 +19451,14 @@
             ${playBtnHtml}
           </div>
         `;
+        const excerpt = searchExcerpts.get(t);
+        if (excerpt) {
+          const line = document.createElement('div');
+          line.className = 'text-xs truncate mt-1';
+          line.textContent = '«' + excerpt + '»';
+          line.title = excerpt;
+          item.querySelector('.search-track-info').appendChild(line);
+        }
         searchFrag.appendChild(item);
       });
       searchResultsList.appendChild(searchFrag);
@@ -19399,7 +19542,7 @@
 
 
         if (!e.target.value.trim()) performSearch('');
-        else searchDebounce = setTimeout(() => performSearch(e.target.value), 250);
+        else searchDebounce = setTimeout(() => performSearch(e.target.value), byLyrics ? 800 : 250);
 
 
 
