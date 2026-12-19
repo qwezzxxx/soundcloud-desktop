@@ -19897,7 +19897,9 @@
     function sampleWaveBass(low, bands, dt) {
       const attack = Math.max(0, low - waveBaseline);
       waveBaseline += (low - waveBaseline) * (1 - Math.exp(-dt / .32));
-      waveTarget = Math.min(1, .52 * low * low + 3.8 * attack);
+      // Boost quieter bass hits while preserving headroom near the peak.
+      const drive = Math.min(1, .52 * low * low + 3.8 * attack);
+      waveTarget = drive * (1.9 - .9 * drive);
       waveFlow = Math.min(1, bands.reduce((sum, band) => sum + band.level, 0) * .55);
     }
 
@@ -19909,7 +19911,7 @@
       waveLastFrame = now;
       if (waveFlow < .01 && waveBass < .001 && waveTarget < .001) return;
       // Fast rise, long release. Bass controls height, not abrupt changes of speed.
-      const response = waveTarget > waveBass ? .042 : .17;
+      const response = waveTarget > waveBass ? .031 : .17;
       waveBass += (waveTarget - waveBass) * (1 - Math.exp(-dt / response));
       wavePhase += dt * (1.65 + .65 * waveBass) * Math.min(1, waveFlow * 3);
       drawWaveLines();
