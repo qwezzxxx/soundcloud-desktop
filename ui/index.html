@@ -19855,6 +19855,7 @@
     let waveBaseline = 0;
     let waveTarget = 0;
     let waveHit = 0;
+    let wavePreviousHit = 0;
     let waveLift = 0;
     let waveFlow = 0;
     let waveLastFrame = 0;
@@ -19862,8 +19863,11 @@
     // A travelling ribbon. Adjacent quadratic segments share a tangent at
     // their midpoint, so peaks move continuously even between audio samples.
     function drawWaveLines() {
-      const height = 37 + 54 * waveBass + 7 * waveLift;
+      // Leave space between kicks even when the track has sustained sub-bass.
+      const restingHeight = 32 + 17 * waveBass;
+      const height = restingHeight + (98 - restingHeight) * waveLift;
       const twist = Math.sin(wavePhase * .42);
+      waveLines.setAttribute('stroke-width', (1 + .55 * waveLift).toFixed(2));
       for (let i = 0; i <= 32; i++) {
         const strand = i / 16 - 1;
         let path = waveLines.children[i];
@@ -19875,8 +19879,9 @@
         let d = '';
         let previous = 0;
         for (let x = -40; x <= 840; x += 40) {
-          const phase = x * .014 - wavePhase;
-          const offset = strand * (1.05 + .32 * Math.sin(x * .008 + twist));
+          // A short sideways push makes the beat visible even near a zero crossing.
+          const phase = x * .014 - wavePhase - .65 * waveLift;
+          const offset = strand * (1.05 + .32 * Math.sin(x * .008 + twist) + .55 * waveLift);
           const envelope = .28 + .72 * Math.sin(x * .0028);
           const displacement = envelope * (
             .83 * Math.sin(phase + offset) +
@@ -19896,19 +19901,19 @@
     function resetWaveMotion() {
       // Freeze the current shape on pause. Keep the phase for seamless resume.
       waveLastFrame = waveBaseline = waveTarget = waveFlow = waveHit = 0;
+      wavePreviousHit = 0;
     }
 
     // Isolate kick attacks above the recent low end, independent of vocals.
     function sampleWaveBass(low, bands, dt) {
-      const attack = Math.max(0, low - waveBaseline);
-      waveBaseline += (low - waveBaseline) * (1 - Math.exp(-dt / .32));
-      // Boost quieter bass hits while preserving headroom near the peak.
-      const drive = Math.min(1, .52 * low * low + 3.8 * attack);
-      waveTarget = drive * (1.9 - .9 * drive);
-      // The main envelope saturates early. Keep a separate transient for loud kicks.
-      const strength = Math.max(0, Math.min(1, (low - .55) / .4));
-      const hit = strength * strength * (3 - 2 * strength) * Math.min(1, attack * 6);
-      waveHit = Math.max(hit, waveHit * Math.exp(-dt / .12));
+      // Follow the bass floor quickly enough to separate closely spaced kicks.
+      const rise = Math.max(0, low - waveBaseline - .015);
+      waveBaseline += (low - waveBaseline) * (1 - Math.exp(-dt / .06));
+      waveTarget = low;
+      const hit = Math.min(1, rise * 10) * Math.min(1, low * 1.65);
+      // Hold even a one-sample kick for two spectrum frames before releasing it.
+      waveHit = Math.max(hit, wavePreviousHit, waveHit * Math.exp(-dt / .065));
+      wavePreviousHit = hit;
       waveFlow = Math.min(1, bands.reduce((sum, band) => sum + band.level, 0) * .55);
     }
 
@@ -19922,7 +19927,8 @@
       // Fast rise, long release. Bass controls height, not abrupt changes of speed.
       const response = waveTarget > waveBass ? .031 : .17;
       waveBass += (waveTarget - waveBass) * (1 - Math.exp(-dt / response));
-      waveLift += (waveHit - waveLift) * (1 - Math.exp(-dt / .055));
+      const liftTime = waveHit > waveLift ? .024 : .065;
+      waveLift += (waveHit - waveLift) * (1 - Math.exp(-dt / liftTime));
       wavePhase += dt * (1.65 + .65 * waveBass) * Math.min(1, waveFlow * 3);
       drawWaveLines();
     }
