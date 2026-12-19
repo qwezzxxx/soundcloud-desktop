@@ -127,6 +127,7 @@
 }
 #tab-wave button:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
 #tab-wave #wave-main-btn:focus-visible { outline-color: var(--radio-ink); }
+#tab-wave #wave-mood-container + div { margin-top: 18px; }
 #wave-feed-title { color: var(--wave-ink); font-size: 19px; letter-spacing: -.025em; }
 #tab-wave #wave-queue-count {
   padding: 2px 8px;
