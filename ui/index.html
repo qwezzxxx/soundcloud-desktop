@@ -5758,14 +5758,19 @@
         <div id="wave-hero-card">
           <svg class="wave-art" viewBox="0 0 800 200" preserveAspectRatio="none" aria-hidden="true">
             <defs>
+              <radialGradient id="wave-halo">
+                <stop style="stop-color: var(--radio-ink)" stop-opacity=".18"/>
+                <stop offset="1" style="stop-color: var(--radio-line)" stop-opacity="0"/>
+              </radialGradient>
               <linearGradient id="wave-spectrum" gradientUnits="userSpaceOnUse" x1="0" x2="800">
                 <stop style="stop-color: var(--radio-line)" stop-opacity="0"/>
-                <stop offset=".32" style="stop-color: var(--radio-line)"/>
-                <stop offset=".58" style="stop-color: var(--radio-ink)"/>
-                <stop offset=".8" style="stop-color: var(--radio-line)"/>
+                <stop offset=".23" style="stop-color: var(--radio-line)"/>
+                <stop offset=".52" style="stop-color: var(--radio-ink)"/>
+                <stop offset=".78" style="stop-color: var(--radio-line)"/>
                 <stop offset="1" style="stop-color: var(--radio-line)" stop-opacity="0"/>
               </linearGradient>
             </defs>
+            <ellipse id="wave-glow" cx="400" cy="100" rx="380" ry="94" fill="url(#wave-halo)"/>
             <g id="wave-lines" fill="none" stroke="url(#wave-spectrum)"></g>
           </svg>
           <div class="wave-caption">
@@ -19621,16 +19626,19 @@
     let waveBody = 0;
     let waveDetail = 0;
 
+    const waveGlow = document.getElementById('wave-glow');
     const waveStrandCount = 23;
     for (let i = 0; i < waveStrandCount; i++) {
       const path = document.createElementNS(waveLines.namespaceURI, 'path');
-      path.setAttribute('stroke-width', 1.4);
-      path.setAttribute('opacity', .18 + .62 * i / (waveStrandCount - 1));
+      const depth = i / (waveStrandCount - 1);
+      path.setAttribute('stroke-width', i === waveStrandCount - 1 ? 2.4 : 1 + .55 * depth);
+      path.setAttribute('opacity', .23 + .73 * depth ** 1.6);
       waveLines.appendChild(path);
     }
 
     function drawWaveLines() {
-      const height = 41 + 21 * waveBody + 34 * wavePulse;
+      const height = 43 + 15 * waveBody + 40 * wavePulse;
+      waveGlow.setAttribute('opacity', (.16 + .22 * waveBody + .62 * wavePulse).toFixed(2));
       const count = waveLines.children.length;
       for (let i = 0; i < count; i++) {
         const strand = i / (count - 1) - .5;
@@ -19638,12 +19646,14 @@
         let previous = 100;
         for (let x = 20; x <= 800; x += 20) {
           const t = x / 800;
-          const envelope = Math.sin(Math.PI * t);
-          const phase = t * 11 - wavePhase + strand * (2.1 + wavePulse);
+          const envelope = Math.sin(Math.PI * t) ** .76;
+          const phase = t * 11 - wavePhase + strand * (2.25 + .95 * wavePulse + .26 * waveDetail);
           const bend = Math.sin(t * 7 + wavePhase * .68 - strand * 2);
           const contour = .67 * Math.sin(phase + bend * .8) +
             .33 * Math.sin(phase * 1.7 + waveDetail * 2 - strand * 3);
-          const y = 100 + height * envelope * contour;
+          // Round out the crest on a beat without clipping its tip.
+          const gain = 1 + .36 * wavePulse * (1 - contour * contour);
+          const y = 100 + height * envelope * contour * gain;
           path += ` Q${x - 20} ${previous.toFixed(1)} ${x - 10} ${((previous + y) / 2).toFixed(1)}`;
           previous = y;
         }
@@ -19671,20 +19681,25 @@
       waveLastFrame = now;
       // Compare each band with its own recent level so sustained bass
       // does not hide a new kick or snare. The first mel band spans 35–135 Hz.
-      const follow = 1 - Math.exp(-dt / .18);
+      const riseFollow = 1 - Math.exp(-dt / .105);
+      const fallFollow = 1 - Math.exp(-dt / .045);
       let hit = 0, energy = 0, treble = 0;
       for (let i = 0; i < waveTargets.length; i++) {
         const level = waveTargets[i];
         const rise = level - waveFloor[i];
-        waveFloor[i] += rise * follow;
-        hit = Math.max(hit, (rise - .035) * (i === 0 ? 4 : i < 8 ? 2 : 1));
+        waveFloor[i] += rise * (rise > 0 ? riseFollow : fallFollow);
+        // Amplify small attacks, leaving headroom for the next strong beat.
+        const attack = Math.max(0, rise - .012);
+        const weight = i === 0 ? 1 : i < 4 ? .74 : i < 8 ? .48 : .26;
+        hit = Math.max(hit, weight * attack / (attack + .12));
         energy += level * level;
         if (i >= 8) treble = Math.max(treble, level);
       }
       const body = Math.min(1, Math.sqrt(energy / waveTargets.length) * 1.6);
-      waveBody += (body - waveBody) * (1 - Math.exp(-dt / .08));
+      waveBody += (Math.sqrt(body) - waveBody) * (1 - Math.exp(-dt / .055));
       waveDetail += (treble - waveDetail) * (1 - Math.exp(-dt / .07));
-      wavePulse += (Math.min(1, hit) - wavePulse) * (1 - Math.exp(-dt / (hit > wavePulse ? .024 : .105)));
+      const pulse = Math.min(1, hit * 1.25);
+      wavePulse += (pulse - wavePulse) * (1 - Math.exp(-dt / (pulse > wavePulse ? .015 : .085)));
       wavePhase += dt * (2.4 * waveBody + 4.5 * wavePulse);
       drawWaveLines();
     }

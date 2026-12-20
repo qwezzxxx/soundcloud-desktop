@@ -55,8 +55,8 @@
   z-index: -1;
   left: 44%;
   width: calc(51% - clamp(52px, 5.2vw, 68px) - 12px);
-  height: calc(100% - 26px);
-  top: 13px;
+  height: calc(100% - 12px);
+  top: 6px;
 }
 #wave-stream-indicator {
   display: flex;
