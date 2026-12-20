@@ -3972,6 +3972,157 @@ impl SoundCloudClient {
         Err(last_err)
     }
 
+    fn restricted_track(track: &Value) -> bool {
+        matches!(track["policy"].as_str(), Some("SNIP" | "BLOCK"))
+            || track["monetization_model"]
+                .as_str()
+                .is_some_and(|m| m.starts_with("SUB_"))
+    }
+
+    fn same_recording(original: &Value, candidate: &Value) -> bool {
+        let (Some(id), Some(other)) = (original["id"].as_u64(), candidate["id"].as_u64()) else {
+            return false;
+        };
+        let (Some(ms), Some(other_ms)) = (original["duration"].as_u64(), candidate["duration"].as_u64())
+        else {
+            return false;
+        };
+        if id == other || ms == 0 || ms.abs_diff(other_ms) > 1500 || Self::restricted_track(candidate) {
+            return false;
+        }
+        let key = |value: &Value| {
+            let mut out = String::new();
+            for c in value
+                .as_str()
+                .unwrap_or_default()
+                .to_lowercase()
+                .chars()
+                .filter(|c| c.is_alphanumeric())
+            {
+                // A temperature suffix may use the Latin or Cyrillic letter C.
+                let after_number = out.as_bytes().last().is_some_and(u8::is_ascii_digit);
+                out.push(if after_number && c == 'с' { 'c' } else { c });
+            }
+            out
+        };
+        let artist = key(&original["user"]["username"]);
+        let title = key(&original["title"]);
+        let other_title = key(&candidate["title"]);
+        if artist.is_empty() || title.is_empty() {
+            return false;
+        }
+        (other_title == title
+            && (key(&candidate["user"]["username"]) == artist
+                || key(&candidate["publisher_metadata"]["artist"]) == artist))
+            || other_title == format!("{artist}{title}")
+            || other_title == format!("{title}{artist}")
+    }
+
+    async fn match_soundcloud_recording(&self, original: &Value, cid: &str, attempt: u64) -> Option<String> {
+        let query = format!(
+            "{} {}",
+            original["user"]["username"].as_str()?,
+            original["title"].as_str()?
+        );
+        let url = format!(
+            "https://api-v2.soundcloud.com/search/tracks?q={}&limit=30&client_id={}",
+            urlencoding_simple(&query),
+            cid
+        );
+        let mut public = None;
+        let response = self
+            .public_track_request(&url, &mut public)
+            .await
+            .ok()?
+            .error_for_status()
+            .ok()?;
+        let results = response.json::<Value>().await.ok()?;
+        let mut matches: Vec<_> = results["collection"]
+            .as_array()?
+            .iter()
+            .filter(|t| {
+                Self::same_recording(original, t)
+                    && t["media"]["transcodings"]
+                        .as_array()
+                        .is_some_and(|formats| formats.iter().any(Self::full_format))
+            })
+            .collect();
+        matches.sort_by_key(|t| {
+            original["duration"]
+                .as_u64()
+                .unwrap_or_default()
+                .abs_diff(t["duration"].as_u64().unwrap_or_default())
+        });
+        for track in matches.into_iter().take(3) {
+            let mut denied = false;
+            if let Some(url) = self
+                .try_track_formats(track, cid, &mut public, attempt, &mut denied)
+                .await
+                .ok()?
+            {
+                return Some(url);
+            }
+        }
+        None
+    }
+
+    fn full_format(tc: &Value) -> bool {
+        matches!(tc["format"]["protocol"].as_str(), Some("hls" | "progressive"))
+            && tc["snipped"].as_bool() != Some(true)
+            && tc["url"].as_str().is_some_and(is_soundcloud_api_url)
+    }
+
+    async fn try_track_formats(
+        &self,
+        track: &Value,
+        cid: &str,
+        auth: &mut Option<&str>,
+        attempt: u64,
+        stream_auth_failed: &mut bool,
+    ) -> Result<Option<String>, String> {
+        let Some(formats) = track["media"]["transcodings"].as_array() else {
+            return Ok(None);
+        };
+        let mut unencrypted_candidates: Vec<_> = formats.iter().filter(|tc| Self::full_format(tc)).collect();
+        unencrypted_candidates.sort_by_key(|tc| tc["format"]["protocol"] != "progressive");
+        if attempt == 1 && unencrypted_candidates.len() > 1 {
+            let primary = unencrypted_candidates.remove(0);
+            unencrypted_candidates
+                .sort_by_key(|tc| tc["format"]["mime_type"] == primary["format"]["mime_type"]);
+            unencrypted_candidates.push(primary);
+        } else if attempt >= 2 {
+            return Ok(None);
+        }
+
+        for tc in unencrypted_candidates {
+            let Some(raw) = tc["url"].as_str() else {
+                continue;
+            };
+            let Ok(mut url) = tauri::Url::parse(raw) else {
+                continue;
+            };
+            url.query_pairs_mut().append_pair("client_id", cid);
+            if let Some(token) = track["track_authorization"].as_str().filter(|t| !t.is_empty()) {
+                url.query_pairs_mut().append_pair("track_authorization", token);
+            }
+            let Ok(response) = self.public_track_request(url.as_str(), auth).await else {
+                continue;
+            };
+            if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                return Err("SoundCloud: слишком много запросов к аудиопотоку (HTTP 429)".to_string());
+            }
+            *stream_auth_failed |= matches!(response.status().as_u16(), 401 | 403);
+            if response.status().is_success() {
+                if let Ok(data) = response.json::<Value>().await {
+                    if let Some(audio) = data["url"].as_str().filter(|s| !s.is_empty()) {
+                        return Ok(Some(audio.to_owned()));
+                    }
+                }
+            }
+        }
+        Ok(None)
+    }
+
     pub async fn resolve_stream_url(&self, track_id: Value) -> Result<String, String> {
 
 
@@ -4142,7 +4293,7 @@ impl SoundCloudClient {
 
 
 
-        // 3. SOUNDCLOUD ROUTING ONLY — STRICTLY NO SUBSTITUTION, NO COVERS
+        // Always try the requested SoundCloud recording first.
 
 
 
@@ -4157,6 +4308,7 @@ impl SoundCloudClient {
         let mut auth = session_auth.as_deref();
         let mut last_err = "No track found".to_string();
         let mut fallback_track = (opt_title, opt_artist, _opt_duration);
+        let mut alternate_source = None;
 
 
         if !id_str.is_empty() && id_str.chars().all(|c| c.is_ascii_digit()) {
@@ -4219,177 +4371,15 @@ impl SoundCloudClient {
 
 
 
-                let policy = track.get("policy").and_then(|v| v.as_str()).unwrap_or("");
-
-
-
-                let mon = track.get("monetization_model").and_then(|v| v.as_str()).unwrap_or("");
-
-
-
-                let is_restricted = policy == "SNIP" || policy == "BLOCK" || mon.starts_with("SUB_");
-
-
-
-
-
-
-
                 let mut stream_auth_failed = false;
+                let is_restricted = Self::restricted_track(&track);
                 if !is_restricted {
-
-
-
-                    if let Some(transcodings) = track.get("media")
-
-
-
-                        .and_then(|m| m.get("transcodings"))
-
-
-
-                        .and_then(|t| t.as_array()) {
-
-
-
-
-
-
-
-                        let track_auth = track.get("track_authorization").and_then(|v| v.as_str());
-
-
-
-
-
-
-
-                        let mut unencrypted_candidates: Vec<_> = transcodings
-                            .iter()
-                            .filter(|tc| {
-                                !tc["format"]["protocol"].as_str().unwrap_or("").contains("encrypted")
-                                    && tc["snipped"].as_bool() != Some(true)
-                            })
-                            .collect();
-                        unencrypted_candidates.sort_by_key(|tc| match tc["format"]["protocol"].as_str() {
-                            Some("progressive") => 0,
-                            Some("hls") => 1,
-                            _ => 2,
-                        });
-                        if attempt == 1 && unencrypted_candidates.len() > 1 {
-                            let primary_mime = unencrypted_candidates[0]
-                                .get("format")
-                                .and_then(|f| f.get("mime_type"))
-                                .and_then(|m| m.as_str())
-                                .unwrap_or("");
-                            let mut reordered: Vec<&Value> = unencrypted_candidates
-                                .iter()
-                                .skip(1)
-                                .copied()
-                                .filter(|tc| {
-                                    tc.get("format")
-                                        .and_then(|f| f.get("mime_type"))
-                                        .and_then(|m| m.as_str())
-                                        .unwrap_or("")
-                                        != primary_mime
-                                })
-                                .collect();
-                            for tc in unencrypted_candidates.iter().skip(1).copied() {
-                                if !reordered.iter().any(|r| std::ptr::eq(*r, tc)) {
-                                    reordered.push(tc);
-                                }
-                            }
-                            // The original format may play with a newly signed URL.
-                            reordered.push(unencrypted_candidates[0]);
-                            unencrypted_candidates = reordered;
-                        } else if attempt >= 2 {
-                            unencrypted_candidates.clear();
-                        }
-
-                        for tc in unencrypted_candidates {
-
-
-
-                            if let Some(stream_req_url) = tc.get("url").and_then(|v| v.as_str()).filter(|url| is_soundcloud_api_url(url)) {
-
-
-
-                                let sep = if stream_req_url.contains('?') { "&" } else { "?" };
-
-
-
-                                let full_stream_req = match track_auth {
-
-
-
-                                    Some(auth) if !auth.is_empty() => format!("{}{}client_id={}&track_authorization={}", stream_req_url, sep, cid, auth),
-
-
-
-                                    _ => format!("{}{}client_id={}", stream_req_url, sep, cid),
-
-
-
-                                };
-
-
-
-                                if let Ok(s_res) = self.public_track_request(&full_stream_req, &mut auth).await {
-                                    if s_res.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
-                                        return Err("SoundCloud: слишком много запросов к аудиопотоку (HTTP 429)".to_string());
-                                    }
-                                    stream_auth_failed |= matches!(s_res.status().as_u16(), 401 | 403);
-                                    if s_res.status().is_success() {
-
-
-
-                                        if let Ok(s_json) = s_res.json::<Value>().await {
-
-
-
-                                            if let Some(audio_url) = s_json["url"].as_str().filter(|url| !url.is_empty()) {
-
-
-
-                                                return Ok(audio_url.to_string());
-
-
-
-                                            }
-
-
-
-                                        }
-
-
-
-                                    }
-
-
-
-                                }
-
-
-
-                            }
-
-
-
-                        }
-
-
-
+                    if let Some(url) = self.try_track_formats(
+                        &track, &cid, &mut auth, attempt, &mut stream_auth_failed,
+                    ).await? {
+                        return Ok(url);
                     }
-
-
-
                 }
-
-
-
-
-
-
 
                 if let Some(title) = track["title"].as_str().filter(|title| !title.is_empty()) {
                     fallback_track.0 = Some(title.to_owned());
@@ -4400,6 +4390,9 @@ impl SoundCloudClient {
                 fallback_track.2 = track["duration"].as_u64().or(fallback_track.2);
                 last_err = "нет доступного полного потока".to_string();
                 if !stream_auth_failed {
+                    if !is_restricted && attempt < 2 {
+                        alternate_source = Some((track, cid));
+                    }
                     break;
                 }
                 if !refreshed_client_id {
@@ -4414,11 +4407,25 @@ impl SoundCloudClient {
         }
         let (title, artist, duration) = fallback_track;
         if let Some(title) = title.filter(|title| !title.is_empty()) {
-            if let Some(stream) = self.resolve_official_youtube_stream(
-                artist.as_deref().unwrap_or(""),
-                &title,
-                duration.unwrap_or(0),
-            ).await {
+            let artist = artist.as_deref().unwrap_or("");
+            let duration = duration.unwrap_or(0);
+            let youtube = self.resolve_official_youtube_stream(artist, &title, duration);
+            let stream = if let Some((original, cid)) = alternate_source {
+                // A failed lookup must not cancel the other provider or extend its deadline.
+                let alternate = tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    self.match_soundcloud_recording(&original, &cid, attempt),
+                );
+                tokio::pin!(youtube, alternate);
+                tokio::select! {
+                    Ok(Some(url)) = &mut alternate => Some(url),
+                    Some(url) = &mut youtube => Some(url),
+                    else => None,
+                }
+            } else {
+                youtube.await
+            };
+            if let Some(stream) = stream {
                 return Ok(stream);
             }
         }
@@ -6413,6 +6420,49 @@ fn lyrics_identity_matches(expected: &str, actual: &str) -> bool {
         .filter(|c| c.is_alphanumeric()).collect::<String>();
     let expected = key(expected);
     !expected.is_empty() && expected == key(actual)
+}
+
+#[cfg(test)]
+mod recording_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn alternate_requires_full_matching_recording() {
+        let source = json!({"id": 1, "title":"46с", "user":{"username":"sekairotten"}, "duration":134106});
+        let mut other = json!({"id": 2, "title":"SEKAIROTTEN - 46°C", "duration":134106});
+        let matches = |track: &Value| SoundCloudClient::same_recording(&source, track);
+        assert!(matches(&other));
+        assert!(!matches(&source));
+        for suffix in [" (cover)", " instrumental", " slowed", " remix", " preview"] {
+            other["title"] = json!(format!("sekairotten - 46 C{suffix}"));
+            assert!(!matches(&other));
+        }
+        other["title"] = json!("46с");
+        assert!(!matches(&other));
+        other["user"] = source["user"].clone();
+        assert!(matches(&other));
+        other["duration"] = json!(30000);
+        assert!(!matches(&other));
+        other["duration"] = source["duration"].clone();
+        other["policy"] = json!("SNIP");
+        assert!(!matches(&other));
+    }
+
+    #[test]
+    fn only_full_soundcloud_formats_are_eligible() {
+        let eligible = |protocol: &str, snipped: bool, url: &str| {
+            SoundCloudClient::full_format(
+                &json!({"format":{"protocol":protocol},"snipped":snipped,"url":url}),
+            )
+        };
+        let api = "https://api-v2.soundcloud.com/media/test";
+        assert!(eligible("hls", false, api));
+        assert!(eligible("progressive", false, api));
+        assert!(!eligible("hls", true, api));
+        assert!(!eligible("cbc-encrypted-hls", false, api));
+        assert!(!eligible("hls", false, "https://example.com/media/test"));
+    }
 }
 
 #[cfg(test)]

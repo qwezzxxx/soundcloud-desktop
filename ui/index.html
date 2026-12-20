@@ -16671,7 +16671,8 @@
               notify(`⚠️ ${msg}`, '❌');
               return;
             }
-            handleTrackPlaybackFailure(track, 'resolveError', { noRetry: true });
+            const reason = msg.includes('нет доступного полного потока') ? 'noFullStream' : 'resolveError';
+            handleTrackPlaybackFailure(track, reason, { noRetry: true });
             return;
           }
         }
@@ -16842,7 +16843,10 @@
         playbackFailures.delete(track.id);
         invalidateStreamUrl(track);
         setPlayerLoading(false);
-        notify(`⚠️ Не удалось воспроизвести: ${track.title || 'трек'}`, '❌');
+        const failureText = source === 'noFullStream'
+          ? `Нет полной версии для воспроизведения «${track.title || 'трек'}»`
+          : `⚠️ Не удалось воспроизвести: ${track.title || 'трек'}`;
+        notify(failureText, '❌');
 
         const now = Date.now();
         recentPlaybackFailureTimes = recentPlaybackFailureTimes.filter(t => now - t < 20000);
