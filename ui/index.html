@@ -5766,12 +5766,19 @@
                 <stop offset="1" style="stop-color: var(--radio-line)" stop-opacity="0"/>
               </linearGradient>
             </defs>
-            <g id="wave-lines" fill="none" stroke="url(#wave-spectrum)">
-              <path opacity=".2" stroke-width="2"/>
-              <path opacity=".45" stroke-width="2.5"/>
-              <path stroke-width="4"/>
-            </g>
+            <g id="wave-lines" fill="none" stroke="url(#wave-spectrum)"></g>
           </svg>
+          <div id="wave-styles" role="group" aria-label="Визуализация звука">
+            <button type="button" data-style="ribbon" title="Объёмная волна" aria-label="Объёмная волна">
+              <svg viewBox="0 0 24 18" aria-hidden="true"><path d="M1 7Q6 -1 12 7T23 7M1 11Q6 3 12 11T23 11"/></svg>
+            </button>
+            <button type="button" data-style="scope" title="Осциллограмма" aria-label="Осциллограмма">
+              <svg viewBox="0 0 24 18" aria-hidden="true"><path d="M1 9H5L8 3L12 16L16 5L19 9H23"/></svg>
+            </button>
+            <button type="button" data-style="liquid" title="Жидкая волна" aria-label="Жидкая волна">
+              <svg viewBox="0 0 24 18" aria-hidden="true"><path d="M1 10C7 -2 14 18 23 7C15 23 8 3 1 10Z" fill="currentColor"/></svg>
+            </button>
+          </div>
           <div class="wave-caption">
             <span id="wave-stream-indicator" role="status">Готов к эфиру</span>
             <h2 id="wave-card-title">Моя волна</h2>
@@ -19625,31 +19632,109 @@
     let waveBody = 0;
     let waveDetail = 0;
 
-    function drawWaveLines() {
-      const height = 22 + 32 * waveBody + 40 * wavePulse;
-      for (let i = 0; i < waveLines.children.length; i++) {
-        const trail = 2 - i;
-        let path = 'M0 100';
-        let previous = 100;
-        // Join quadratic segments at their midpoints for a continuous tangent.
-        for (let x = 16; x <= 800; x += 16) {
-          const t = x / 800;
-          const phase = t * Math.PI * 4 - wavePhase + trail * .53;
-          const contour = .80 * Math.sin(phase) +
-            .20 * waveDetail * Math.sin(phase * 2 + wavePhase * .6);
-          const y = 100 + height * (1 - trail * .16) * Math.sin(Math.PI * t) * contour;
-          path += ` Q${x - 16} ${previous.toFixed(2)} ${x - 8} ${((previous + y) / 2).toFixed(2)}`;
-          previous = y;
+    const waveStyles = document.querySelectorAll('#wave-styles button');
+    const scopeSamples = new Float32Array(2048);
+    const scopeHistory = new Float32Array(100);
+    let waveStyle;
+    if (isPlatformLinux) {
+      const scopeButton = document.querySelector('#wave-styles [data-style="scope"]');
+      scopeButton.title = 'Динамика громкости';
+      scopeButton.setAttribute('aria-label', scopeButton.title);
+    }
+
+    function selectWaveStyle(style) {
+      waveStyle = ['scope', 'liquid'].includes(style) ? style : 'ribbon';
+      for (const button of waveStyles) {
+        button.setAttribute('aria-pressed', String(button.dataset.style === waveStyle));
+      }
+      waveLines.replaceChildren();
+      const count = waveStyle === 'ribbon' ? 23 : waveStyle === 'liquid' ? 4 : 1;
+      for (let i = 0; i < count; i++) {
+        const path = document.createElementNS(waveLines.namespaceURI, 'path');
+        path.setAttribute('stroke-width', count === 1 ? 3 : 1.4);
+        if (waveStyle === 'liquid') {
+          path.setAttribute('fill', 'url(#wave-spectrum)');
+          path.setAttribute('fill-opacity', .16);
+          path.setAttribute('stroke-opacity', .36);
+        } else if (waveStyle === 'ribbon') {
+          path.setAttribute('opacity', .18 + .62 * i / (count - 1));
         }
-        waveLines.children[i].setAttribute('d', path + ' Q800 100 800 100');
+        waveLines.appendChild(path);
+      }
+      drawWaveLines();
+    }
+    for (const button of waveStyles) {
+      button.addEventListener('click', () => {
+        selectWaveStyle(button.dataset.style);
+        localStorage.setItem('onyx.waveStyle', waveStyle);
+      });
+    }
+
+    function drawScope() {
+      // Trigger on a rising zero crossing to keep periodic signals stable.
+      const live = waveLastFrame && analyserNode;
+      let start = 0;
+      if (live) {
+        analyserNode.getFloatTimeDomainData(scopeSamples);
+        while (start < 1024 && !(scopeSamples[start] <= 0 && scopeSamples[start + 1] > 0)) start++;
+      }
+      let path = 'M0 100';
+      const steps = live ? 256 : scopeHistory.length;
+      let previous = 100;
+      for (let i = 0; i < steps; i++) {
+        const t = i / steps;
+        const sample = live ? scopeSamples[start + 4 * i] : scopeHistory[i];
+        const value = waveLastFrame ? sample : .33 * Math.sin(32 * t) + .18 * Math.sin(49 * t);
+        const y = 100 - 94 * Math.tanh(1.6 * value) * Math.sin(Math.PI * t);
+        path += ` Q${800 * t} ${previous.toFixed(1)} ${800 * (i + .5) / steps} ${((previous + y) / 2).toFixed(1)}`;
+        previous = y;
+      }
+      const line = waveLines.firstElementChild;
+      line.setAttribute('d', path + ' Q800 100 800 100');
+      if (waveLastFrame && !live) {
+        const reflection = waveLines.children[1] || waveLines.appendChild(line.cloneNode());
+        reflection.setAttribute('transform', 'translate(0 200) scale(1 -1)');
+        reflection.setAttribute('d', line.getAttribute('d'));
+      } else {
+        waveLines.children[1]?.remove();
       }
     }
-    drawWaveLines();
+
+    function drawWaveLines() {
+      if (waveStyle === 'scope') return drawScope();
+      const liquid = waveStyle === 'liquid';
+      const height = 41 + 21 * waveBody + 34 * wavePulse;
+      const count = waveLines.children.length;
+      for (let i = 0; i < count; i++) {
+        const strand = i / (count - 1) - .5;
+        let path = 'M0 100';
+        let previous = 100;
+        for (let x = 20; x <= 800; x += 20) {
+          const t = x / 800;
+          const envelope = Math.sin(Math.PI * t);
+          const phase = t * 11 - wavePhase + strand * (2.1 + wavePulse);
+          const bend = Math.sin(t * 7 + wavePhase * .68 - strand * 2);
+          const contour = .67 * Math.sin(phase + bend * .8) +
+            .33 * Math.sin(phase * 1.7 + waveDetail * 2 - strand * 3);
+          const y = 100 + height * envelope * contour;
+          path += ` Q${x - 20} ${previous.toFixed(1)} ${x - 10} ${((previous + y) / 2).toFixed(1)}`;
+          previous = y;
+        }
+        path += ' Q800 100 800 100';
+        if (liquid) {
+          const depth = height * (.55 + .3 * Math.sin(wavePhase + i));
+          path += ` C560 ${100 + depth} 280 ${100 - depth} 0 100Z`;
+        }
+        waveLines.children[i].setAttribute('d', path);
+      }
+    }
+    selectWaveStyle(localStorage.getItem('onyx.waveStyle'));
 
     function resetWaveMotion() {
       if (!waveLastFrame) return;
       waveLastFrame = 0;
       wavePhase = wavePulse = waveBody = waveDetail = 0;
+      scopeHistory.fill(0);
       waveFloor.fill(0);
       waveTargets.fill(0);
       drawWaveLines();
@@ -26607,6 +26692,12 @@
           nextPaint = Math.max(now, nextPaint + 1000 / 30);
           if (nextPaint === now) nextPaint += 1000 / 30;
           updateSpectrum(bands, karaoke, now / 1000);
+          // Native Linux playback exposes spectral energy only. Keep 30 Hz history.
+          if (!karaoke && !analyserNode && waveBannerVisible && !audioEngine.muted && audioEngine.volume > 0) {
+            scopeHistory.copyWithin(0, 1);
+            const energy = waveTargets.reduce((sum, level) => sum + level * level, 0);
+            scopeHistory[scopeHistory.length - 1] = Math.sqrt(energy / waveTargets.length);
+          }
         }
         if (!karaoke) animateWaveBanner(now);
       }
