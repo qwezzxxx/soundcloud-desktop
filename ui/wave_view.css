@@ -39,7 +39,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 24px 10% 24px 3.5%;
+  padding: 24px 5% 24px 3.5%;
   min-height: clamp(150px, 22vh, 215px);
   border-radius: 22px;
   --radio-color: color-mix(in srgb, var(--radio-tip) 76%, var(--accent));
@@ -53,8 +53,8 @@
 .wave-art {
   position: absolute;
   z-index: -1;
-  inset: 0 0 0 auto;
-  width: 68%;
+  left: 44%;
+  width: calc(51% - clamp(52px, 5.2vw, 68px) - 12px);
   height: 100%;
 }
 #wave-stream-indicator {
@@ -87,10 +87,10 @@
   line-height: 1.12;
   margin: 8px 0;
 }
+.wave-caption { max-width: 41%; }
 #wave-card-desc {
   color: color-mix(in srgb, var(--radio-ink) 88%, var(--radio-base));
   font-size: 14px;
-  max-width: 39vw;
 }
 #wave-main-btn {
   position: relative;
