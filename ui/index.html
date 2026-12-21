@@ -5778,15 +5778,7 @@
             <h2 id="wave-card-title">Моя волна</h2>
             <p id="wave-card-desc">Персональное радио на основе ваших лайков</p>
           </div>
-          <button id="wave-main-btn" onclick="toggleWavePlayback()" title="Запустить волну">
-            <svg id="wave-play-svg" viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M6 4.8v14.4a1.5 1.5 0 0 0 2.3 1.3l11-7.2a1.5 1.5 0 0 0 0-2.6l-11-7.2A1.5 1.5 0 0 0 6 4.8Z"/>
-            </svg>
-            <svg id="wave-pause-svg" viewBox="0 0 24 24" aria-hidden="true">
-              <rect x="5" y="4" width="5" height="16" rx="2.5"/>
-              <rect x="14" y="4" width="5" height="16" rx="2.5"/>
-            </svg>
-          </button>
+          <button id="wave-main-btn" type="button" onclick="toggleWavePlayback()" title="Запустить волну" aria-label="Запустить волну"></button>
         </div>
 
         <div class="wave-toolbar">

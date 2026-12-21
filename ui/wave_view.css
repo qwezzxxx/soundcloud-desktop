@@ -54,7 +54,7 @@
   position: absolute;
   z-index: -1;
   left: 44%;
-  width: calc(51% - clamp(52px, 5.2vw, 68px) - 12px);
+  width: 53%;
   height: calc(100% - 12px);
   top: 6px;
 }
@@ -94,32 +94,13 @@
   font-size: 14px;
 }
 #wave-main-btn {
-  position: relative;
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: clamp(52px, 5.2vw, 68px);
-  aspect-ratio: 1;
-  border-radius: 50%;
-  background: linear-gradient(155deg, var(--radio-ink) 25%,
-    color-mix(in srgb, var(--radio-ink) 84%, var(--radio-tip)));
-  box-shadow: inset 0 1px 1px #fff5, 0 4px 14px #0003;
-  transition: transform .18s;
-}
-#wave-main-btn::before {
-  content: "";
   position: absolute;
-  inset: -6px;
+  inset: 0;
+  border: 0;
   border-radius: inherit;
-  border: 1px solid color-mix(in srgb, var(--radio-ink) 42%, transparent);
-  box-shadow: inset 0 0 0 5px var(--wave-line);
-  pointer-events: none;
+  background: transparent;
+  cursor: pointer;
 }
-#wave-main-btn svg { width: 44%; fill: var(--radio-base); }
-#wave-pause-svg, .is-live #wave-play-svg { display: none; }
-.is-live #wave-pause-svg { display: block; }
-#wave-main-btn:hover { transform: scale(1.06); }
-#wave-main-btn:active { transform: scale(.96); }
 #tab-wave .wave-toolbar {
   display: flex;
   align-items: center;
@@ -178,7 +159,7 @@
   fill: currentColor;
 }
 #tab-wave button:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
-#tab-wave #wave-main-btn:focus-visible { outline-color: var(--radio-ink); }
+#tab-wave #wave-main-btn:focus-visible { outline-color: var(--radio-ink); outline-offset: -3px; }
 #tab-wave #wave-feed-refresh {
   background: var(--wave-surface);
   box-shadow: inset 0 0 0 1px var(--wave-line);
