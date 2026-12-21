@@ -5759,9 +5759,9 @@
           <svg class="wave-art" viewBox="0 0 800 200" preserveAspectRatio="none" aria-hidden="true">
             <defs>
               <filter id="wave-bloom" color-interpolation-filters="sRGB">
-                <feGaussianBlur in="SourceAlpha" stdDeviation="9" result="blur"/>
+                <feGaussianBlur in="SourceAlpha" stdDeviation="13" result="blur"/>
                 <feComponentTransfer in="blur" result="halo">
-                  <feFuncA type="linear" slope="2.4"/>
+                  <feFuncA type="linear" slope="3.6"/>
                 </feComponentTransfer>
                 <feFlood style="flood-color: color-mix(in srgb, var(--radio-color) 45%, white)"/>
                 <feComposite in2="halo" operator="in"/>
@@ -19653,7 +19653,7 @@
       const baseHeight = 43 + 12 * waveBody + 14 * wavePulse + 8 * waveSwell;
       const height = baseHeight + (97 - baseHeight) * waveKick;
       // Share the bass envelope so the glow peaks with the movement.
-      waveBassGlow.setAttribute('opacity', (.85 * waveKick).toFixed(2));
+      waveBassGlow.setAttribute('opacity', Math.min(1, waveKick * 1.35).toFixed(2));
       waveGlow.setAttribute('opacity', (.16 + .17 * waveBody + .2 * wavePulse + .12 * waveSwell + .35 * waveKick).toFixed(2));
       const count = waveLines.children.length;
       for (let i = 0; i < count; i++) {
