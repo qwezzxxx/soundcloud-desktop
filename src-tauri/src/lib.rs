@@ -1,5 +1,7 @@
 mod auth_server;
 mod linux_audio;
+#[cfg(target_os = "linux")]
+mod resume_cache;
 mod discord;
 #[cfg(target_os = "linux")]
 mod mpris;
@@ -127,7 +129,12 @@ async fn init_app(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<V
         });
     }
 
+    #[cfg(target_os = "linux")]
+    let resume_audio = resume_cache::lookup(&app, &cfg);
+    #[cfg(not(target_os = "linux"))]
+    let resume_audio = Value::Null;
     Ok(serde_json::json!({
+        "resumeAudio": resume_audio,
         "config": public_config(cfg)?,
         "likes": likes,
         "user": user,
@@ -161,17 +168,19 @@ async fn login_account(
 
 #[tauri::command]
 async fn logout(state: State<'_, AppState>) -> Result<(), String> {
-    let mut cfg = state.sc.load_config();
-    cfg.oauth_token = Some("".to_string());
-    cfg.user_id = None;
-    cfg.user_profile = None;
-    cfg.cached_likes = Some(Vec::new());
-    cfg.cached_mixed = None;
-    cfg.session = None;
-    cfg.last_tab = Some("tab-home".to_string());
-    state.sc.save_raw_config(&cfg)?;
+    #[cfg(target_os = "linux")]
+    resume_cache::cancel();
+    state.sc.logout()?;
     state.discord.clear_activity();
     Ok(())
+}
+
+#[tauri::command]
+fn cache_active_audio(app: tauri::AppHandle, slot: usize, track: Value) {
+    #[cfg(target_os = "linux")]
+    resume_cache::start(&app, &app.state::<AppState>().sc.load_config(), slot, &track);
+    #[cfg(not(target_os = "linux"))]
+    let _ = (app, slot, track);
 }
 
 #[tauri::command]
@@ -788,6 +797,22 @@ pub struct BgPlaybackController {
     pub headless_active: AtomicBool,
 }
 
+#[cfg(target_os = "linux")]
+fn save_position_on_exit(app: &tauri::AppHandle) {
+    let bg = app.state::<Arc<BgPlaybackController>>();
+    let Ok(state) = bg.inner.try_lock() else { return };
+    let Some(id) = state.queue.get(state.current_index).and_then(|track| track.get("id")) else {
+        return;
+    };
+    let Ok(audio) = linux_audio::linux_audio_get_state(state.active_slot) else { return };
+    // An idle slot has no position. Keep the saved seek target during startup.
+    if audio.error.is_none() && !audio.ended && (audio.position > 0.0 || audio.duration > 0.0) {
+        if let Err(error) = app.state::<AppState>().sc.save_playback_position(id, audio.position) {
+            log_debug(format!("Failed to save playback position: {error}"));
+        }
+    }
+}
+
 #[tauri::command]
 async fn sync_bg_playback(
     snapshot: BgPlaybackSnapshot,
@@ -1019,9 +1044,10 @@ fn start_headless_watcher(app: tauri::AppHandle) {
                 bg.headless_active.store(false, Ordering::Release);
                 break;
             }
-            let (slot, has_audio, is_repeat) = {
+            let (slot, has_audio, is_repeat, track_id) = {
                 let guard = bg.inner.lock().await;
-                (guard.active_slot, guard.has_active_audio, guard.is_repeat)
+                let id = guard.queue.get(guard.current_index).and_then(|track| track.get("id")).cloned();
+                (guard.active_slot, guard.has_active_audio, guard.is_repeat, id)
             };
             if !has_audio {
                 continue;
@@ -1038,21 +1064,13 @@ fn start_headless_watcher(app: tauri::AppHandle) {
                     continue;
                 }
                 ticks += 1;
-                if !st.paused && ticks >= 10 {
+                if !st.paused && st.error.is_none() && ticks >= 10 {
                     ticks = 0;
+                    let Some(id) = track_id else { continue };
                     let sc_clone = app.state::<AppState>().sc.clone();
                     let pos = st.position;
                     let _ = tokio::task::spawn_blocking(move || {
-                        let mut cfg = sc_clone.load_config();
-                        if let Some(sess) = cfg.session.as_mut().and_then(|v| v.as_object_mut()) {
-                            sess.insert("currentTime".to_string(), Value::from(pos));
-                            let now_ms = std::time::SystemTime::now()
-                                .duration_since(std::time::UNIX_EPOCH)
-                                .map(|d| d.as_millis() as u64)
-                                .unwrap_or(0);
-                            sess.insert("savedAt".to_string(), Value::from(now_ms));
-                            let _ = sc_clone.save_config(&cfg);
-                        }
+                        let _ = sc_clone.save_playback_position(&id, pos);
                     }).await;
                 }
             }
@@ -1413,6 +1431,7 @@ pub fn run() {
             get_likes,
             sync_likes,
             get_stream_url,
+            cache_active_audio,
             offline::list_offline_tracks,
             offline::download_offline_track,
             toggle_like,
@@ -1494,6 +1513,9 @@ pub fn run() {
                 // Prevent launcher from quitting when windows (like login modal or main hide) are closed
                 if code.is_none() {
                     api.prevent_exit();
+                } else {
+                    #[cfg(target_os = "linux")]
+                    save_position_on_exit(_app_handle);
                 }
             }
         });

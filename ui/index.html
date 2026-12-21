@@ -4209,11 +4209,6 @@
     #progress-bar-fill, #immersive-progress-fill {
       transition: background-color 0.3s ease !important;
     }
-    @media (prefers-reduced-motion: no-preference) {
-      .seek-bar[aria-disabled="false"]:not([data-scrubbing]) > [data-smooth-progress] {
-        transition: background-color 0.3s ease, width 160ms linear !important;
-      }
-    }
 
     #tab-home .grid > .card-glass {
       border-color: color-mix(in srgb, currentColor 3%, transparent) !important;
@@ -5758,7 +5753,8 @@
         <div id="wave-hero-card">
           <svg class="wave-art" viewBox="0 0 800 200" preserveAspectRatio="none" aria-hidden="true">
             <defs>
-              <filter id="wave-bloom" color-interpolation-filters="sRGB">
+              <!-- Allow four blur radii on each side, independent of the current path bounds. -->
+              <filter id="wave-bloom" filterUnits="userSpaceOnUse" x="-52" y="-52" width="904" height="304" color-interpolation-filters="sRGB">
                 <feGaussianBlur in="SourceAlpha" stdDeviation="13" result="blur"/>
                 <feComponentTransfer in="blur" result="halo">
                   <feFuncA type="linear" slope="3.6"/>
@@ -5766,6 +5762,15 @@
                 <feFlood style="flood-color: color-mix(in srgb, var(--radio-color) 45%, white)"/>
                 <feComposite in2="halo" operator="in"/>
               </filter>
+              <linearGradient id="wave-edge-fade" gradientUnits="userSpaceOnUse" x1="0" y1="-8" x2="0" y2="208">
+                <stop stop-color="white" stop-opacity="0"/>
+                <stop offset=".13" stop-color="white"/>
+                <stop offset=".87" stop-color="white"/>
+                <stop offset="1" stop-color="white" stop-opacity="0"/>
+              </linearGradient>
+              <mask id="wave-glow-mask" maskUnits="userSpaceOnUse" x="-52" y="-8" width="904" height="216">
+                <rect x="-52" y="-8" width="904" height="216" fill="url(#wave-edge-fade)"/>
+              </mask>
               <radialGradient id="wave-halo">
                 <stop style="stop-color: var(--radio-ink)" stop-opacity=".18"/>
                 <stop offset="1" style="stop-color: var(--radio-line)" stop-opacity="0"/>
@@ -5779,7 +5784,7 @@
               </linearGradient>
             </defs>
             <ellipse id="wave-glow" cx="400" cy="100" rx="380" ry="94" fill="url(#wave-halo)"/>
-            <use id="wave-bass-glow" href="#wave-lines" filter="url(#wave-bloom)" opacity="0"/>
+            <use id="wave-bass-glow" href="#wave-lines" filter="url(#wave-bloom)" mask="url(#wave-glow-mask)" opacity="0"/>
             <g id="wave-lines" fill="none" stroke="url(#wave-spectrum)"></g>
           </svg>
           <div class="wave-caption">
@@ -6145,7 +6150,7 @@
 
 
 
-      <div id="tab-settings" class="tab-content"><div class="settings-shell"><header><h1>Настройки приложения</h1><span id="settings-wordmark" class="wordmark">ONYX v1.2.5</span></header><div class="layout"><nav aria-label="Разделы настроек"><button data-group="account">Аккаунт</button><button data-group="sound">Звук и караоке</button><button data-group="downloads">Загрузки</button><button data-group="discord">Discord</button><button data-group="look">Оформление</button></nav><div class="content"><div id="settings-notice" role="status"></div><div id="settings-cards">
+      <div id="tab-settings" class="tab-content"><div class="settings-shell"><header><h1>Настройки приложения</h1><span id="settings-wordmark" class="wordmark">ONYX v1.2.6</span></header><div class="layout"><nav aria-label="Разделы настроек"><button data-group="account">Аккаунт</button><button data-group="sound">Звук и караоке</button><button data-group="downloads">Загрузки</button><button data-group="discord">Discord</button><button data-group="look">Оформление</button></nav><div class="content"><div id="settings-notice" role="status"></div><div id="settings-cards">
         <div class="flex items-center justify-between">
           <h1 class="text-xl font-bold text-white">Настройки приложения</h1>
           <span id="settings-app-version" class="text-xs text-neutral-400 font-mono">ONYX Edition</span>
@@ -9559,6 +9564,7 @@
 
   <script src="lyric_search.js"></script>
   <script src="wave_engine.js"></script>
+  <script src="wave_motion.js"></script>
   <script src="settings.js"></script>
   <script src="offline_library.js"></script>
   <script>
@@ -9665,7 +9671,7 @@
 
 
 
-        console.warn(`[Tauri Mock] Invoke '${cmd}'`, args);
+        console.warn(`[Tauri Mock] Invoke '${cmd}'`);
 
 
 
@@ -10368,6 +10374,33 @@
             invoke('linux_audio_stop', { slot: slotIndex }).catch(() => {});
           }
         },
+        preroll: (position) => {
+          // READY only assigns the URI. PAUSED buffers media without starting the clock.
+          const gen = srcGeneration;
+          pendingSrcPromise = pendingSrcPromise.then(async () => {
+            if (gen !== srcGeneration || !srcReady) return;
+            await invoke('linux_audio_pause', { slot: slotIndex });
+            if (gen !== srcGeneration || !position) return;
+            await invoke('linux_audio_seek', { slot: slotIndex, timeS: position });
+            if (gen !== srcGeneration) return;
+            currentTime = position;
+            // GStreamer applies a deferred seek on the first poll with a known duration.
+            // Never make Play wait for the polling loop.
+            let remaining = 100;
+            const poll = async () => {
+              if (gen !== srcGeneration || !paused || !src || !remaining--) return;
+              const state = await invoke('linux_audio_get_state', { slot: slotIndex });
+              if (gen !== srcGeneration || !paused) return;
+              if (state.error) {
+                mediaError = { code: 4, message: state.error };
+                target.dispatchEvent(new Event('error'));
+              } else if (!(state.duration > 0)) {
+                setTimeout(() => poll().catch(() => {}), 80);
+              }
+            };
+            void poll().catch(() => {});
+          }).catch(() => {});
+        },
         play: async () => {
           if (!src) return;
           const gen = srcGeneration;
@@ -11014,7 +11047,6 @@
                 const parsed = JSON.parse(raw);
                 if (parsed && typeof parsed === 'object') {
                   parsed.activeTab = tabId;
-                  parsed.savedAt = Date.now();
                   localStorage.setItem(key, JSON.stringify(parsed));
                 }
               }
@@ -15332,7 +15364,7 @@
     function saveLocalDatabase() {
       try {
         const tracksToSave = (allTracks && Array.isArray(allTracks)) ? allTracks.filter(t => t && t.id) : [];
-        localStorage.setItem('sc_saved_likes', JSON.stringify(tracksToSave));
+        if (!currentUser?.id) localStorage.setItem('sc_guest_likes', JSON.stringify(tracksToSave));
         if (currentUser && currentUser.id) {
           localStorage.setItem('sc_user_' + currentUser.id + '_likes', JSON.stringify(tracksToSave));
           if (!getInvoke()) saveUserSettings(currentUser.id, { cached_likes: tracksToSave.slice(0, 500) });
@@ -15359,17 +15391,19 @@
           const raw = localStorage.getItem('sc_user_' + uid + '_likes');
           if (raw) {
             const parsed = JSON.parse(raw);
-            if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+            if (Array.isArray(parsed)) return parsed;
           }
           const uSettings = loadUserSettings(uid);
-          if (uSettings && Array.isArray(uSettings.cached_likes) && uSettings.cached_likes.length > 0) {
+          if (uSettings && Array.isArray(uSettings.cached_likes)) {
             return uSettings.cached_likes;
           }
+          return String(appConfig?.user_id) === uid && Array.isArray(appConfig.cached_likes)
+            ? appConfig.cached_likes : null;
         }
-        const globalRaw = localStorage.getItem('sc_saved_likes');
+        const globalRaw = localStorage.getItem('sc_guest_likes') ?? localStorage.getItem('sc_saved_likes');
         if (globalRaw) {
           const parsed = JSON.parse(globalRaw);
-          if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+          if (Array.isArray(parsed)) return parsed;
         }
         if (appConfig && Array.isArray(appConfig.cached_likes) && appConfig.cached_likes.length > 0) {
           return appConfig.cached_likes;
@@ -15428,6 +15462,7 @@
     window.syncBgPlaybackState = syncBgPlaybackState;
 
     function saveSessionState(sync = true) {
+      if (isLoggingOut) return;
       try {
         const curTrack = playerSessionTrack;
         if (!curTrack || curTrack.id == null) return;
@@ -15671,7 +15706,6 @@
         }
 
         if (track) {
-          warmStreamUrl(track);
           playerSessionTrack = track;
           currentlyPlayingTrackId = track.id;
           void prefetchLyricsForTrack(track);
@@ -15942,6 +15976,7 @@
       }
     } catch (_) {}
     let preparedNextTrack = null;
+    let resumeAudio = null;
     let activeFade = null;
     let playbackVolume = 0.64;
 
@@ -16284,7 +16319,7 @@
       pumpLinuxDecodeQueue();
     }
 
-    function attachPlaybackHls(media, url, onFatal, onManifest = null) {
+    function attachPlaybackHls(media, url, onFatal, onManifest = null, startPosition = -1) {
       let targetChunks = null;
       if (isPlatformLinux) {
         targetChunks = [];
@@ -16292,6 +16327,7 @@
         if (media === audioEngine) linuxSpectrumChunks = targetChunks;
       }
       const hls = new Hls({
+        startPosition,
         enableWorker: !isPlatformLinux,
         lowLatencyMode: false,
         startFragPrefetch: true,
@@ -16371,6 +16407,7 @@
     }
 
     function releasePlaybackMedia(media, hls) {
+      if (hasLinuxNativeAudio && !media.src && !hls) return;
       if (hls) {
         if (typeof hls._linuxDispose === 'function') {
           try { hls._linuxDispose(); } catch (_) {}
@@ -16381,7 +16418,8 @@
       if (media === audioEngine) linuxSpectrumChunks = [];
       media.pause();
       media.removeAttribute('src');
-      media.load();
+      // The native wrapper already stops the slot when src is removed.
+      if (!hasLinuxNativeAudio) media.load();
     }
 
     function applyPlaybackVolume() {
@@ -16421,15 +16459,16 @@
       return next < currentQueue.length ? next : -1;
     }
 
-    async function prepareNextTrack(track) {
+    async function prepareNextTrack(track, resumeAt = null, resumeFile = null) {
       const audio = playbackAudio.find(media => media !== audioEngine);
-      const prepared = { audio, track, outgoing: audioEngine, hls: null, url: null, starting: false, failed: false };
+      const prepared = { audio, track, resumeAt, outgoing: audioEngine, hls: null, url: null, starting: false, failed: false };
       preparedNextTrack = prepared;
       audio.volume = 0;
       try {
-        const info = OfflineLibrary.localSource(track) || getCachedStreamUrl(track) || await requestStreamUrl(track);
+        const info = OfflineLibrary.localSource(track) || resumeFile || getCachedStreamUrl(track) || await requestStreamUrl(track);
         if (preparedNextTrack !== prepared) return;
-        if (info) cacheStreamUrl(track, info);
+        prepared.fromDiskCache = !!resumeFile && info === resumeFile;
+        if (info && !prepared.fromDiskCache) cacheStreamUrl(track, info);
         const { url, hls } = streamDetails(info);
         if (!url) {
           failPreparedTrack(prepared);
@@ -16444,7 +16483,7 @@
         }
         if (hasLinuxNativeAudio) {
           audio.src = url;
-          audio.load();
+          if (resumeAt !== null) audio.preroll(resumeAt);
         } else if (hls) {
           if (!window.Hls || !Hls.isSupported()) {
             failPreparedTrack(prepared);
@@ -16456,10 +16495,11 @@
             } else {
               failPreparedTrack(prepared);
             }
-          });
+          }, null, resumeAt ?? -1);
         } else {
           audio.src = url;
           audio.load();
+          if (resumeAt > 0) audio.currentTime = resumeAt;
         }
       } catch (_) {
         failPreparedTrack(prepared);
@@ -16598,12 +16638,18 @@
           bar.setAttribute('aria-disabled', 'true');
           bar.querySelector('.seek-preview').hidden = true;
         }
-        progressBarFill.removeAttribute('data-smooth-progress');
-        immersiveSeekFill.removeAttribute('data-smooth-progress');
         if (!fromWave && newQueue && Array.isArray(newQueue) && newQueue.length > 0) {
           lastNonWavePlayRequestId = requestId;
         }
         finishCrossfade();
+        const resume = !prepared && !retryAttempt && preparedNextTrack?.resumeAt != null &&
+          !preparedNextTrack.failed && preparedNextTrack.url &&
+          streamCacheKey(preparedNextTrack.track) === streamCacheKey(track) &&
+          preparedNextTrack.resumeAt === (pendingSessionSeek?.time || 0) &&
+          (preparedNextTrack.fromDiskCache ||
+            streamDetails(OfflineLibrary.localSource(track) || getCachedStreamUrl(track)).url === preparedNextTrack.url)
+          ? preparedNextTrack : null;
+        if (resume) preparedNextTrack = null;
         discardPreparedTrack();
         if (prepared) adoptCrossfade(prepared);
         if (pendingSessionSeek?.trackId !== String(track.id)) pendingSessionSeek = null;
@@ -16646,7 +16692,7 @@
 
 
 
-        if (!prepared) {
+        if (!prepared && !resume) {
           const previousHls = currentHls;
           currentHls = null;
           releasePlaybackMedia(audioEngine, previousHls);
@@ -16657,7 +16703,7 @@
         if (!track.id) return;
 
         setPlayerLoading(!prepared);
-        let streamInfo = prepared?.url || (retryAttempt === 0 ? OfflineLibrary.localSource(track) || getCachedStreamUrl(track) : null);
+        let streamInfo = resume?.url || prepared?.url || (retryAttempt === 0 ? OfflineLibrary.localSource(track) || getCachedStreamUrl(track) : null);
         if (!streamInfo) {
           logD(`Loading track ${track.id}, attempt ${retryAttempt + 1}`);
           try {
@@ -16703,7 +16749,7 @@
           prefetchNextTrack(nextQueuedTrackIndex());
           if (pendingSessionSeek?.trackId === String(track.id)) {
             const seekTime = Number(pendingSessionSeek.time) || 0;
-            if (seekTime > 0) {
+            if (seekTime > 0 && Math.abs(audioEngine.currentTime - seekTime) > .25) {
               const applySessionSeek = () => {
                 if (requestId !== currentPlayRequestId) return;
                 try {
@@ -16727,7 +16773,18 @@
 
         discordPlaybackTrack = track;
 
-        if (prepared) {
+        if (resume) {
+          audioEngine = resume.audio;
+          currentHls = resume.hls;
+          linuxSpectrumChunks = audioEngine._linuxSpectrumChunks || [];
+          currentHls?._linuxFlushPending?.();
+          applyPlaybackVolume();
+          audioEngine.play().then(handlePlaybackStart).catch(err => {
+            if (requestId === currentPlayRequestId && err?.name !== 'AbortError') {
+              handleTrackPlaybackFailure(track, 'resumeError');
+            }
+          });
+        } else if (prepared) {
           // This element started playing while it was still inactive.
           for (const event of ['loadedmetadata', 'timeupdate', 'playing']) {
             audioEngine.dispatchEvent(new Event(event));
@@ -16737,6 +16794,7 @@
           audioEngine._linuxSpectrumChunks = null;
           linuxSpectrumChunks = [];
           audioEngine.src = streamUrl;
+          if (resumePos > 0) audioEngine.preroll(resumePos);
           audioEngine.play().then(handlePlaybackStart).catch(err => {
             logD('Native Linux audio play error: ' + (err && err.message ? err.message : err));
             if (requestId !== currentPlayRequestId || err?.name === 'AbortError') return;
@@ -16765,7 +16823,7 @@
                 handleTrackPlaybackFailure(track, 'hlsPlayError');
               }
             });
-          });
+          }, resumePos || -1);
         } else if (isPlatformLinux) {
           audioEngine._linuxSpectrumChunks = null;
           linuxSpectrumChunks = [];
@@ -17013,30 +17071,10 @@
 
         // Upstream Fisher-Yates shuffle algorithm
     function getShuffleUpcomingIndices() {
-      const candidates = currentQueue.filter((track, index) =>
-        index !== currentTrackIndex && track?.id != null && !shufflePlayedTrackIds.has(String(track.id)));
-      const available = new Set(candidates);
-      shuffleUpcomingTracks = shuffleUpcomingTracks.filter(track => available.has(track));
-      const planned = new Set(shuffleUpcomingTracks);
-      shuffleUpcomingTracks.push(...shuffleArray(candidates.filter(track => !planned.has(track))));
-      const ordered = [];
-      const seenIds = new Set();
-      let previous = currentQueue[currentTrackIndex];
-      while (shuffleUpcomingTracks.length) {
-        const artist = currentStationUrn === 'my_wave' ? waveArtistKey(previous) : '';
-        const different = artist ? shuffleUpcomingTracks.findIndex(track => {
-          const nextArtist = waveArtistKey(track);
-          return nextArtist && nextArtist !== artist;
-        }) : -1;
-        const [track] = shuffleUpcomingTracks.splice(different >= 0 ? different : 0, 1);
-        if (seenIds.has(String(track.id))) continue;
-        seenIds.add(String(track.id));
-        ordered.push(track);
-        previous = track;
-      }
-      shuffleUpcomingTracks = ordered;
-      const indices = new Map(currentQueue.map((track, index) => [track, index]));
-      return ordered.map(track => indices.get(track));
+      const order = WaveEngine.planShuffle(currentQueue, currentTrackIndex, shufflePlayedTrackIds,
+        shuffleUpcomingTracks, shuffleArray, currentStationUrn === 'my_wave');
+      shuffleUpcomingTracks = order.map(index => currentQueue[index]);
+      return order;
     }
 
     function shuffleArray(arr) {
@@ -17159,6 +17197,7 @@
     });
 
     onPlaybackAudio('pause', () => {
+      if (!seekDrag) renderSeekPosition(audioEngine.currentTime, audioEngine.duration);
       if (loadingTrackId != null) setPlayerLoading(false);
       if (!audioEngine.ended) {
         discardPreparedTrack();
@@ -17232,9 +17271,8 @@
         const timeChanged = curStr !== lastTimeElapsedText;
         if (timeChanged) lastTimeElapsedText = curStr;
 
-        if (!seekDrag) {
-          renderSeekPosition(audioEngine.currentTime, audioEngine.duration,
-            !audioEngine.paused && !audioEngine.seeking && !audioEngine.ended);
+        if (!seekDrag && (audioEngine.paused || audioEngine.ended || visualizerAnimFrameId === null)) {
+          renderSeekPosition(audioEngine.currentTime, audioEngine.duration);
         }
 
         if (obsModal && !obsModal.classList.contains('hidden')) {
@@ -19619,128 +19657,18 @@
         activeTrackBtnText: '#ffffff'
       }
     };
-    const waveLines = document.getElementById('wave-lines');
     const reduceWaveMotion = matchMedia('(prefers-reduced-motion: reduce)');
     let waveBannerVisible = false;
     new IntersectionObserver(([entry]) => {
       waveBannerVisible = entry.isIntersecting;
     }).observe(document.getElementById('wave-hero-card'));
 
-    const waveTargets = new Float32Array(LINUX_SPECTRUM_BANDS);
-    const waveFloor = new Float32Array(waveTargets.length);
-    const wavePreviousBass = new Float32Array(2);
-    let waveAttack = 0;
-    let waveKick = 0;
-    let waveLastFrame = 0;
-    let wavePhase = 0;
-    let wavePulse = 0;
-    let waveSwell = 0;
-    let waveBody = 0;
-    let waveDetail = 0;
-
-    const waveGlow = document.getElementById('wave-glow');
-    const waveBassGlow = document.getElementById('wave-bass-glow');
-    const waveStrandCount = 23;
-    for (let i = 0; i < waveStrandCount; i++) {
-      const path = document.createElementNS(waveLines.namespaceURI, 'path');
-      const depth = i / (waveStrandCount - 1);
-      path.setAttribute('stroke-width', i === waveStrandCount - 1 ? 2.4 : 1 + .55 * depth);
-      path.setAttribute('opacity', .23 + .73 * depth ** 1.6);
-      waveLines.appendChild(path);
-    }
-
-    function drawWaveLines() {
-      const baseHeight = 43 + 12 * waveBody + 14 * wavePulse + 8 * waveSwell;
-      const height = baseHeight + (97 - baseHeight) * waveKick;
-      // Share the bass envelope so the glow peaks with the movement.
-      waveBassGlow.setAttribute('opacity', Math.min(1, waveKick * 1.35).toFixed(2));
-      waveGlow.setAttribute('opacity', (.16 + .17 * waveBody + .2 * wavePulse + .12 * waveSwell + .35 * waveKick).toFixed(2));
-      const count = waveLines.children.length;
-      for (let i = 0; i < count; i++) {
-        const strand = i / (count - 1) - .5;
-        // Let the back strands follow the beat slightly later than the front.
-        const lift = waveSwell + (wavePulse - waveSwell) * (strand + .5);
-        const spread = 2.25 + .95 * lift + .38 * waveDetail + .32 * waveKick;
-        let path = 'M0 100';
-        let previous = 100;
-        for (let x = 20; x <= 800; x += 20) {
-          const t = x / 800;
-          const envelope = Math.sin(Math.PI * t) ** .76;
-          const phase = t * 11 - wavePhase + strand * spread;
-          const bend = Math.sin(t * 7 + wavePhase * .68 - strand * 2);
-          const ripple = waveDetail * .32 * Math.sin(t * 19 - wavePhase * 2.2 + strand);
-          const contour = .67 * Math.sin(phase + bend * (.8 + .32 * lift)) +
-            .33 * Math.sin(phase * 1.7 + ripple - strand * 3);
-          // Round out the crest on a beat without clipping its tip.
-          const gain = 1 + (.28 * lift + .21 * waveKick) * (1 - contour * contour);
-          const y = 100 + height * envelope * contour * gain;
-          path += ` Q${x - 20} ${previous.toFixed(1)} ${x - 10} ${((previous + y) / 2).toFixed(1)}`;
-          previous = y;
-        }
-        path += ' Q800 100 800 100';
-        waveLines.children[i].setAttribute('d', path);
-      }
-    }
-    drawWaveLines();
-
-    function resetWaveMotion() {
-      if (!waveLastFrame) return;
-      waveLastFrame = 0;
-      wavePhase = wavePulse = waveSwell = waveBody = waveDetail = 0;
-      waveAttack = waveKick = 0;
-      wavePreviousBass.fill(0);
-      waveFloor.fill(0);
-      waveTargets.fill(0);
-      drawWaveLines();
-    }
+    const waveMotion = createWaveMotion(document, LINUX_SPECTRUM_BANDS);
+    const waveTargets = waveMotion.targets;
 
     function waveMotionEnabled() {
       return waveBannerVisible && !reduceWaveMotion.matches && isWaveActive &&
         currentStationUrn === 'my_wave' && !audioEngine.muted && audioEngine.volume > 0;
-    }
-
-    function animateWaveBanner(now) {
-      if (!waveMotionEnabled()) return resetWaveMotion();
-      const dt = waveLastFrame ? Math.min(.1, (now - waveLastFrame) / 1000) : 1 / 60;
-      waveLastFrame = now;
-      // Compare each band with its own recent level so sustained bass
-      // does not hide a new kick or snare. The first mel band spans 35–135 Hz.
-      const riseFollow = 1 - Math.exp(-dt / .105);
-      const fallFollow = 1 - Math.exp(-dt / .045);
-      let hit = 0, energy = 0, treble = 0, kick = 0;
-      for (let i = 0; i < waveTargets.length; i++) {
-        const level = waveTargets[i];
-        const rise = level - waveFloor[i];
-        // Trigger on fresh bass energy, even over a sustained low note.
-        // A held FFT frame must not retrigger the same beat.
-        if (i < wavePreviousBass.length) {
-          const delta = level - wavePreviousBass[i];
-          wavePreviousBass[i] = level;
-          if (delta > .008) {
-            const onset = delta - .008 + .35 * Math.max(0, rise);
-            kick = Math.max(kick, (i === 0 ? 1 : .65) * onset / (onset + .045));
-          }
-        }
-        waveFloor[i] += rise * (rise > 0 ? riseFollow : fallFollow);
-        // Amplify small attacks, leaving headroom for the next strong beat.
-        const attack = Math.max(0, rise - .006);
-        const weight = i === 0 ? 1 : i < 4 ? .82 : i < 8 ? .55 : .28;
-        hit = Math.max(hit, weight * attack / (attack + .068));
-        energy += level * level;
-        if (i >= 8) treble = Math.max(treble, level);
-      }
-      const rms = Math.sqrt(energy / waveTargets.length);
-      const body = Math.sqrt(1 - Math.exp(-3.2 * rms));
-      waveBody += (body - waveBody) * (1 - Math.exp(-dt / (body > waveBody ? .045 : .18)));
-      waveDetail += (treble - waveDetail) * (1 - Math.exp(-dt / .09));
-      // Capture short peaks immediately. Ease the displacement over the first frames.
-      waveAttack = Math.max(kick, waveAttack * Math.exp(-dt / .095));
-      waveKick += (waveAttack - waveKick) * (1 - Math.exp(-dt / .016));
-      const pulse = Math.min(1, hit * 1.18);
-      wavePulse += (pulse - wavePulse) * (1 - Math.exp(-dt / (pulse > wavePulse ? .018 : .08)));
-      waveSwell += (wavePulse - waveSwell) * (1 - Math.exp(-dt / .09));
-      wavePhase += dt * (2.1 * waveBody + 1.3 * wavePulse + 1.8 * waveSwell + 4.8 * waveKick);
-      drawWaveLines();
     }
 
     function updateWaveTheme() {
@@ -23904,6 +23832,18 @@
     async function logoutAccount() {
       if (isLoggingOut) return;
       isLoggingOut = true;
+      // Invalidate pending stream lookups and radio requests before detaching audio.
+      ++currentPlayRequestId;
+      ++prefetchGeneration;
+      ++waveStartRequest;
+      isWaveStarting = false;
+      shufflePlayedTrackIds.clear();
+      shuffleUpcomingTracks = [];
+      clearTimeout(saveConfigTimer);
+      saveConfigTimer = null;
+      clearTimeout(playbackRetryTimer);
+      clearTimeout(waveAdvanceRetry);
+      OfflineLibrary.resetAccount();
       playbackOrder.length = 0;
       playbackOrderIndex = -1;
       discardPreparedTrack();
@@ -23940,6 +23880,8 @@
       currentQueue = [];
       originalQueue = null;
       currentTrackIndex = -1;
+      pendingSessionSeek = null;
+      syncBgPlaybackState();
       const prevWaveKey = typeof waveMemoryUserKey === 'function' ? waveMemoryUserKey() : null;
       currentUser = null;
       currentStationUrn = null;
@@ -23971,6 +23913,8 @@
         localStorage.removeItem('sc_desktop_active_tab');
         localStorage.removeItem('sc_desktop_artist_route');
         localStorage.removeItem('sc_local_database');
+        // Do not reuse the previous profile's legacy cache in guest mode.
+        if (localStorage.getItem('sc_guest_likes') === null) localStorage.setItem('sc_guest_likes', '[]');
         localStorage.removeItem('sc_local_user_profile');
         localStorage.removeItem('sc_last_track');
         localStorage.removeItem('sc_last_track_idx');
@@ -23989,9 +23933,11 @@
         appConfig.last_tab = 'tab-home';
       }
 
+      let logoutFailed = false;
       try {
-        await api.logout();
+        if (getInvoke()) await api.logout();
       } catch (e) {
+        logoutFailed = true;
         console.warn('Logout backend call:', e);
       }
 
@@ -24023,7 +23969,8 @@
       updateModalUserBadge();
       switchTab('tab-home');
 
-      notify('Вы вышли из аккаунта', '👋');
+      if (logoutFailed) notify('Не удалось сохранить выход на диске. Повторите выход после перезапуска.');
+      else notify('Вы вышли из аккаунта', '👋');
 
       setTimeout(() => {
         isLoggingOut = false;
@@ -25078,6 +25025,7 @@
 
 
         const res = await api.initApp();
+        resumeAudio = res?.resumeAudio;
 
 
 
@@ -25624,7 +25572,7 @@
             if (invoke) {
               try {
                 const bg = await invoke('get_bg_playback_state');
-                if (bg && bg.hasActiveAudio && bg.track) {
+                if (!currentPlayRequestId && bg && bg.hasActiveAudio && bg.track) {
                   const bgTrack = bg.track;
                   const existingIdx = Array.isArray(currentQueue)
                     ? currentQueue.findIndex(t => String(t?.id) === String(bgTrack.id))
@@ -25661,6 +25609,12 @@
                 }
               } catch (_) {}
             }
+          }
+          if (!currentPlayRequestId && playerSessionTrack?.id && !audioEngine.src && !currentHls) {
+            const file = hasLinuxNativeAudio && resumeAudio?.url?.startsWith('file:') &&
+              streamCacheKey(playerSessionTrack) === String(resumeAudio.id) ? resumeAudio.url : null;
+            if (file) logD('Restoring audio from local resume cache');
+            void prepareNextTrack(playerSessionTrack, pendingSessionSeek?.time || 0, file);
           }
         }
       }
@@ -26647,6 +26601,8 @@
       const karaokeView = document.getElementById('immersive-player-view');
       let lastWaveSample = 0;
       let nextPaint = 0;
+      let waveRunning = false;
+      let hasWaveSpectrum = false;
       let displayedBands = null;
 
       function setBarY1(band, nextVal) {
@@ -26672,18 +26628,28 @@
           displayedBands = null;
           lastWaveSample = 0;
         }
-        if (!playing || !visible || karaoke) resetWaveMotion();
+        const showWave = playing && visible && !karaoke && waveMotionEnabled();
+        if (showWave !== waveRunning) {
+          waveRunning = showWave;
+          waveMotion.reset();
+          nextPaint = 0;
+        }
         if (!playing || !visible) return;
         visualizerAnimFrameId = requestAnimationFrame(renderVisualizer);
+        // Sample the playback clock each frame. A CSS tween between timeupdate
+        // events trails the audio and makes the label disagree with the bar.
+        if (!seekDrag) renderSeekPosition(audioEngine.currentTime, audioEngine.duration);
         const now = performance.now();
         // Read fresh bass samples on the next frame while My Wave is visible.
-        const interval = !karaoke && waveMotionEnabled() ? 1000 / 60 : 1000 / 30;
+        const interval = showWave ? 1000 / 60 : 1000 / 30;
         if (now >= nextPaint) {
           nextPaint = Math.max(now, nextPaint + interval);
           if (nextPaint === now) nextPaint += interval;
+          hasWaveSpectrum = false;
+          if (showWave) waveTargets.fill(0);
           updateSpectrum(bands, karaoke, now / 1000);
         }
-        if (!karaoke) animateWaveBanner(now);
+        if (showWave) waveMotion.draw(now, hasWaveSpectrum);
       }
 
       function updateSpectrum(bands, karaoke, t) {
@@ -26719,7 +26685,10 @@
                 band.level += (target - band.level) * (1 - Math.exp(-dt / response));
                 setBarY1(band, band.baseline - band.travel * band.level);
               });
-              if (!karaoke) waveTargets.set(latestLinuxSpectrum);
+              if (waveRunning && numBins === waveTargets.length) {
+                waveTargets.set(latestLinuxSpectrum);
+                hasWaveSpectrum = true;
+              }
               return;
             }
             let fftChunk = null;
@@ -26757,7 +26726,8 @@
                 band.level += (target - band.level) * (1 - Math.exp(-dt / response));
                 setBarY1(band, band.baseline - band.travel * band.level);
               });
-              if (!karaoke) {
+              if (waveRunning) {
+                hasWaveSpectrum = true;
                 for (let i = 0; i < waveTargets.length; i++) {
                   const value = fftChunk.data[base0 + i];
                   waveTargets[i] = value + (fftChunk.data[base1 + i] - value) * frac;
@@ -26799,7 +26769,7 @@
             });
             // Without FFT data, use the playhead level. Nearby waveform samples
             // represent different times, not simultaneous frequency bands.
-            if (!karaoke) {
+            if (waveRunning) {
               waveTargets.fill(samples?.length && Number.isFinite(duration) && duration > 0 ? centerSample : 0);
             }
             return;
@@ -26824,7 +26794,8 @@
             band.level += (target - band.level) * (1 - Math.exp(-dt / response));
             setBarY1(band, band.baseline - band.travel * band.level);
           }
-          if (!karaoke) {
+          if (waveRunning) {
+            hasWaveSpectrum = true;
             for (let i = 0; i < waveTargets.length; i++) {
               waveTargets[i] = readLevel(karaokeBands[i]);
             }
@@ -29203,20 +29174,19 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
     const immersiveSeekFill = document.getElementById('immersive-progress-fill');
     const immersiveSeekElapsed = document.getElementById('immersive-time-elapsed');
 
-    function paintSeekProgress(seconds, duration, smooth = false) {
+    function paintSeekProgress(seconds, duration) {
       if (!Number.isFinite(seconds) || !Number.isFinite(duration) || duration <= 0) return;
       const current = Math.max(0, Math.min(seconds, duration));
       const width = `${Math.round(current / duration * 100000) / 1000}%`;
       const fill = isImmersiveKaraokeOpen() ? immersiveSeekFill : progressBarFill;
-      fill.toggleAttribute('data-smooth-progress', smooth);
       if (fill.style.width !== width) fill.style.width = width;
     }
 
-    function renderSeekPosition(seconds, duration, smooth = false) {
+    function renderSeekPosition(seconds, duration) {
       if (!Number.isFinite(seconds) || !Number.isFinite(duration) || duration <= 0) return;
       const current = Math.max(0, Math.min(seconds, duration));
       const time = formatTime(current);
-      paintSeekProgress(current, duration, smooth);
+      paintSeekProgress(current, duration);
       if (timeElapsed.textContent !== time) timeElapsed.textContent = time;
       if (immersiveSeekElapsed.textContent !== time) immersiveSeekElapsed.textContent = time;
       const max = String(Math.floor(duration));
@@ -29394,8 +29364,20 @@ const micLyricsBtn = document.getElementById('mic-lyrics-btn');
 
 
 
+    let resumeCacheTimer;
     onPlaybackAudio('playing', () => {
       const track = currentQueue[currentTrackIndex];
+      clearTimeout(resumeCacheTimer);
+      if (hasLinuxNativeAudio && track && track === discordPlaybackTrack && !isLoggingOut) {
+        const request = currentPlayRequestId;
+        resumeCacheTimer = setTimeout(() => {
+          if (request !== currentPlayRequestId || audioEngine.paused || isLoggingOut) return;
+          getInvoke()('cache_active_audio', {
+            slot: playbackAudio.indexOf(audioEngine),
+            track: { id: track.id, provider: track.provider }
+          }).catch(() => {});
+        }, 1000);
+      }
       if (!isLoggingOut && track && track === discordPlaybackTrack
         && streamCacheKey(track) !== streamCacheKey(playbackOrder[playbackOrderIndex])) {
         if (streamCacheKey(track) === streamCacheKey(playbackOrder[playbackOrderIndex + 1])) {

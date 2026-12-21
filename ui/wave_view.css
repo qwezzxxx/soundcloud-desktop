@@ -52,6 +52,7 @@
 }
 .wave-art {
   position: absolute;
+  overflow: visible;
   z-index: -1;
   left: 44%;
   width: 53%;

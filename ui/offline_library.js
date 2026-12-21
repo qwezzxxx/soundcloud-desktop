@@ -15,6 +15,7 @@ const OfflineLibrary = (() => {
   let loaded = false;
   let loadingLibrary = false;
   let activeKey = '';
+  let accountRevision = 0;
   let stalled = false;
   let retryAfter = 0;
   let retryTimer;
@@ -123,6 +124,7 @@ const OfflineLibrary = (() => {
     const key = streamCacheKey(next);
     const manual = manualQueue.has(key);
     manualQueue.delete(key);
+    const revision = accountRevision;
     activeKey = key;
     message = `Скачивается: ${next.title || 'трек'}`;
     render();
@@ -137,9 +139,11 @@ const OfflineLibrary = (() => {
         provider: next.provider ? String(next.provider).toLowerCase() : null
       } });
       remember(entry);
+      if (revision !== accountRevision) return;
       failed.delete(key);
       message = lastError;
     } catch (error) {
+      if (revision !== accountRevision) return;
       lastError = `${next.title || 'Трек'}: ${error?.message || String(error)}`;
       message = lastError;
       if (/\bHTTP 429\b/u.test(message)) {
@@ -175,6 +179,17 @@ const OfflineLibrary = (() => {
     likes = tracks;
     updateButtons();
     void drain();
+  }
+
+  function resetAccount() {
+    accountRevision++;
+    likes = [];
+    manualQueue.clear();
+    failed.clear();
+    stalled = false;
+    lastError = message = '';
+    // Keep an active rate limit, but never retry the previous account's queue.
+    render();
   }
 
   async function loadLibrary() {
@@ -231,5 +246,5 @@ const OfflineLibrary = (() => {
     return loadLibrary();
   }
 
-  return { enqueue, localSource, open, start, syncLikes, syncPlayback, updateButton, updateButtons };
+  return { enqueue, localSource, open, start, resetAccount, syncLikes, syncPlayback, updateButton, updateButtons };
 })();

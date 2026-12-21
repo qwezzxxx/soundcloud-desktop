@@ -465,6 +465,70 @@ fn release_cover_uses_soundcloud_artwork() {
 mod likes_tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn restart_preserves_last_seek_even_after_a_late_settings_write() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.json");
+        let client = SoundCloudClient::new(&path);
+        let settings = AppConfig {
+            session: Some(serde_json::json!({
+                "trackId": "123", "currentTime": 1.5, "savedAt": 100,
+                "queue": [{"id": 123}, {"id": 456}]
+            })),
+            ..AppConfig::default()
+        };
+        client.save_config(&settings).unwrap();
+        client.save_playback_position(&Value::from(123), 87.25).unwrap();
+        client.save_config(&settings).unwrap();
+        client.save_playback_position(&Value::from(456), 0.0).unwrap();
+        drop(client);
+
+        let restarted = SoundCloudClient::new(&path);
+        let session = restarted.load_config().session.unwrap();
+        assert_eq!(session["currentTime"], 87.25);
+        assert_eq!(session["queue"][1]["id"], 456);
+        restarted.save_playback_position(&Value::from(123), 17.5).unwrap();
+        assert_eq!(SoundCloudClient::new(path).load_config().session.unwrap()["currentTime"], 17.5);
+    }
+
+    #[test]
+    fn logout_invalidates_pending_login_and_late_settings() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.json");
+        let client = SoundCloudClient::new(&path);
+        let login = client.begin_login().unwrap();
+        let stale = client.update_config(Some(login), |cfg| {
+            cfg.user_id = Some(Value::from(42));
+            cfg.oauth_token = Some("fixture".into());
+            cfg.session = Some(serde_json::json!({"trackId": "123"}));
+            Ok(())
+        }).unwrap();
+        client.logout().unwrap();
+        assert!(client.update_config(Some(login), |_| panic!("late login")).is_err());
+        assert!(client.save_config(&stale).is_err());
+        let disk = SoundCloudClient::new(&path).load_config();
+        assert!(disk.oauth_token.is_none() && disk.user_id.is_none() && disk.session.is_none());
+    }
+
+    #[test]
+    fn only_latest_login_can_merge_into_current_settings() {
+        let directory = tempfile::tempdir().unwrap();
+        let client = SoundCloudClient::new(directory.path().join("config.json"));
+        let old = client.begin_login().unwrap();
+        let new = client.begin_login().unwrap();
+        assert!(client.update_config(Some(old), |_| panic!("wrong login")).is_err());
+        client.update_config(None, |cfg| {
+            cfg.theme = Some("wine".into());
+            Ok(())
+        }).unwrap();
+        let merged = client.update_config(Some(new), |cfg| {
+            cfg.user_id = Some(Value::from(52));
+            Ok(())
+        }).unwrap();
+        assert_eq!(merged.theme.as_deref(), Some("wine"));
+    }
+
     fn track(id: Value, liked: bool) -> FormattedTrack {
         serde_json::from_value(serde_json::json!({ "id": id, "title": "Track", "liked": liked })).unwrap()
     }
@@ -636,7 +700,7 @@ pub struct SoundCloudClient {
     like_requests: tokio::sync::Mutex<()>,
     likes_refresh: tokio::sync::Mutex<()>,
     whisper_job: tokio::sync::Mutex<()>,
-    config_write: std::sync::Mutex<()>,
+    config_write: std::sync::Mutex<u64>,
 }
 
 
@@ -698,7 +762,7 @@ impl SoundCloudClient {
             like_requests: tokio::sync::Mutex::new(()),
             likes_refresh: tokio::sync::Mutex::new(()),
             whisper_job: tokio::sync::Mutex::new(()),
-            config_write: std::sync::Mutex::new(()),
+            config_write: std::sync::Mutex::new(0),
         }
 
 
@@ -767,7 +831,7 @@ impl SoundCloudClient {
             .and_then(|content| serde_json::from_str::<AppConfig>(&content).ok())
             .unwrap_or_default();
         if let Ok(mut guard) = self.config_cache.write() {
-            *guard = Some(loaded.clone());
+            return guard.get_or_insert(loaded).clone();
         }
         loaded
     }
@@ -781,16 +845,15 @@ impl SoundCloudClient {
     pub fn save_config(&self, cfg: &AppConfig) -> Result<(), String> {
         let _guard = self.config_write.lock().map_err(|e| e.to_string())?;
         let existing = self.load_config();
+        if !Self::likes_account(cfg).is_empty() && Self::likes_account(cfg) != Self::likes_account(&existing) {
+            return Err("Настройки относятся к другой учётной записи".into());
+        }
         let mut to_save = cfg.clone();
 
         // General settings update: preserve credentials and session
         to_save.oauth_token = existing.oauth_token;
-        if to_save.user_id.is_none() && existing.user_id.is_some() {
-            to_save.user_id = existing.user_id;
-        }
-        if to_save.user_profile.is_none() && existing.user_profile.is_some() {
-            to_save.user_profile = existing.user_profile;
-        }
+        to_save.user_id = existing.user_id;
+        to_save.user_profile = existing.user_profile;
         if to_save.cached_likes.as_ref().map(|l| l.is_empty()).unwrap_or(true) && existing.cached_likes.as_ref().map(|l| !l.is_empty()).unwrap_or(false) {
             to_save.cached_likes = existing.cached_likes;
         }
@@ -800,7 +863,10 @@ impl SoundCloudClient {
         if to_save.cached_trending.is_none() && existing.cached_trending.is_some() {
             to_save.cached_trending = existing.cached_trending;
         }
-        if to_save.session.is_none() && existing.session.is_some() {
+        let session_time = |session: &Option<Value>| {
+            session.as_ref().and_then(|s| s.get("savedAt")).and_then(Value::as_u64).unwrap_or(0)
+        };
+        if to_save.session.is_none() || session_time(&existing.session) > session_time(&to_save.session) {
             to_save.session = existing.session;
         }
         if to_save.last_tab.is_none() && existing.last_tab.is_some() {
@@ -810,6 +876,62 @@ impl SoundCloudClient {
         self.write_config_file(&to_save)
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn save_playback_position(&self, track_id: &Value, position: f64) -> Result<(), String> {
+        if track_id.is_null() || !position.is_finite() || position < 0.0 {
+            return Ok(());
+        }
+        let _guard = self.config_write.lock().map_err(|e| e.to_string())?;
+        let mut cfg = self.load_config();
+        let Some(session) = cfg.session.as_mut().and_then(Value::as_object_mut) else {
+            return Ok(());
+        };
+        let id = session.get("trackId").or_else(|| session.get("track")?.get("id"));
+        if id.map(LikesCache::track_id) != Some(LikesCache::track_id(track_id)) {
+            return Ok(());
+        }
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .map_err(|e| e.to_string())?.as_millis() as u64;
+        session.insert("currentTime".into(), Value::from(position));
+        session.insert("savedAt".into(), Value::from(now));
+        self.write_config_file(&cfg)
+    }
+
+    // Serialize read-modify-write with settings saves. The counter invalidates
+    // pending login requests when another login or logout supersedes them.
+    fn begin_login(&self) -> Result<u64, String> {
+        let mut revision = self.config_write.lock().map_err(|e| e.to_string())?;
+        *revision += 1;
+        Ok(*revision)
+    }
+
+    fn update_config(&self, login: Option<u64>, change: impl FnOnce(&mut AppConfig) -> Result<(), String>) -> Result<AppConfig, String> {
+        let revision = self.config_write.lock().map_err(|e| e.to_string())?;
+        if login.is_some_and(|id| id != *revision) {
+            return Err("Вход отменён".into());
+        }
+        let mut current = self.load_config();
+        change(&mut current)?;
+        self.write_config_file(&current)?;
+        Ok(current)
+    }
+
+    pub fn logout(&self) -> Result<(), String> {
+        let mut revision = self.config_write.lock().map_err(|e| e.to_string())?;
+        *revision += 1;
+        let mut cfg = self.load_config();
+        cfg.oauth_token = None;
+        cfg.user_id = None;
+        cfg.user_profile = None;
+        cfg.cached_likes = Some(Vec::new());
+        cfg.cached_mixed = None;
+        cfg.mixed_updated_at = None;
+        cfg.session = None;
+        cfg.last_tab = Some("tab-home".into());
+        self.write_config_file(&cfg)
+    }
+
+    #[cfg(test)]
     pub fn save_raw_config(&self, cfg: &AppConfig) -> Result<(), String> {
         let _guard = self.config_write.lock().map_err(|e| e.to_string())?;
         self.write_config_file(cfg)
@@ -896,7 +1018,7 @@ impl SoundCloudClient {
         let mut parts = clean.split('.');
         let _header = parts.next();
         let payload_b64 = parts.next()?;
-        if parts.next().is_none() { return None; }
+        parts.next()?;
         let bytes = Self::decode_base64url(payload_b64)?;
         let val: Value = serde_json::from_slice(&bytes).ok()?;
         let sub = val.get("sub").and_then(|v| v.as_str())?;
@@ -967,10 +1089,14 @@ impl SoundCloudClient {
             .and_then(|v| v.as_i64())
             .ok_or_else(|| "SoundCloud /me response does not contain numeric user id".to_string())?;
 
-        let mut upd = self.load_config();
-        upd.user_id = Some(Value::from(numeric_id));
-        upd.user_profile = Some(user_val);
-        let _ = self.save_config(&upd);
+        self.update_config(None, |current| {
+            if current.oauth_token != cfg.oauth_token || current.user_id != cfg.user_id {
+                return Err("Аккаунт изменился".into());
+            }
+            current.user_id = Some(Value::from(numeric_id));
+            current.user_profile = Some(user_val);
+            Ok(())
+        })?;
 
         Ok((numeric_id, token))
     }
@@ -1058,18 +1184,10 @@ impl SoundCloudClient {
 
 
 
-            let mut cfg = self.load_config();
-
-
-
-            cfg.client_id = Some(id.clone());
-
-
-
-            let _ = self.save_config(&cfg);
-
-
-
+            let _ = self.update_config(None, |current| {
+                current.client_id = Some(id.clone());
+                Ok(())
+            });
             Some(id)
 
 
@@ -1210,8 +1328,7 @@ impl SoundCloudClient {
             // /me rejected with 401: fall back to public /users/{id}
             let fallback_uid = cfg.user_id.as_ref().and_then(|u| {
                 if let Some(n) = u.as_i64() { Some(n.to_string()) }
-                else if let Some(s) = u.as_str() { Some(s.to_string()) }
-                else { None }
+                else { u.as_str().map(str::to_owned) }
             }).or_else(|| cfg.oauth_token.as_ref().and_then(|t| Self::extract_user_id_from_token(t)));
 
             if let Some(uid_str) = fallback_uid {
@@ -1226,12 +1343,14 @@ impl SoundCloudClient {
 
         if res.status().is_success() {
             let data: Value = res.json().await.map_err(|e| e.to_string())?;
-            let mut updated_cfg = self.load_config();
-            if updated_cfg.oauth_token == cfg.oauth_token {
-                updated_cfg.user_id = data.get("id").cloned();
-                updated_cfg.user_profile = Some(data.clone());
-                let _ = self.save_config(&updated_cfg);
-            }
+            self.update_config(None, |current| {
+                if current.oauth_token != cfg.oauth_token || current.user_id != cfg.user_id {
+                    return Err("Аккаунт изменился".into());
+                }
+                current.user_id = data.get("id").cloned();
+                current.user_profile = Some(data.clone());
+                Ok(())
+            })?;
             Ok(data)
         } else if let Some(ref prof) = cfg.user_profile {
             Ok(prof.clone())
@@ -2578,7 +2697,7 @@ impl SoundCloudClient {
             }
         }
 
-        let min_anchors = if n >= 20 { 6.max((n + 2) / 3) } else { 4.min(n).max((n + 1) / 2) };
+        let min_anchors = if n >= 20 { 6.max(n.div_ceil(3)) } else { 4.min(n).max(n.div_ceil(2)) };
         if anchor_count < min_anchors {
             return None;
         }
@@ -2589,10 +2708,10 @@ impl SoundCloudClient {
         let mut word_times: Vec<(u64, u64)> = vec![(0, 0); n];
 
         let first_t = matched[first_anchor_idx].unwrap().0;
-        for k in 0..first_anchor_idx {
+        for (k, time) in word_times.iter_mut().enumerate().take(first_anchor_idx) {
             let offset = ((first_anchor_idx - k) as u64) * 28;
             let s = first_t.saturating_sub(offset);
-            word_times[k] = (s, s + 22);
+            *time = (s, s + 22);
         }
 
         let mut prev_anchor = first_anchor_idx;
@@ -2624,9 +2743,9 @@ impl SoundCloudClient {
         }
         word_times[last_anchor_idx] = matched[last_anchor_idx].unwrap();
         let last_end = word_times[last_anchor_idx].1;
-        for k in (last_anchor_idx + 1)..n {
+        for (k, time) in word_times.iter_mut().enumerate().skip(last_anchor_idx + 1) {
             let step = ((k - last_anchor_idx) as u64) * 28;
-            word_times[k] = (last_end + step, last_end + step + 22);
+            *time = (last_end + step, last_end + step + 22);
         }
 
         // Enforce strict monotonicity
@@ -3948,7 +4067,7 @@ impl SoundCloudClient {
                 .is_some_and(|m| m.starts_with("SUB_"))
     }
 
-    fn same_recording(original: &Value, candidate: &Value) -> bool {
+    fn same_recording(original: &Value, candidate: &Value, allow_shared_credits: bool) -> bool {
         let (Some(id), Some(other)) = (original["id"].as_u64(), candidate["id"].as_u64()) else {
             return false;
         };
@@ -3980,11 +4099,43 @@ impl SoundCloudClient {
         if artist.is_empty() || title.is_empty() {
             return false;
         }
+        let credits = key(&original["publisher_metadata"]["artist"]);
+        let credited = !credits.is_empty()
+            && original["publisher_metadata"]["artist"].as_str().is_some_and(|names| {
+                names.split([',', '&']).any(|name| key(&Value::from(name)) == artist)
+            });
+        let uploader = key(&candidate["user"]["username"]);
+        let publisher = key(&candidate["publisher_metadata"]["artist"]);
         (other_title == title
-            && (key(&candidate["user"]["username"]) == artist
-                || key(&candidate["publisher_metadata"]["artist"]) == artist))
+            && (uploader == artist || publisher == artist
+                || (allow_shared_credits && !uploader.is_empty() && ms.abs_diff(other_ms) <= 250
+                    && publisher == format!("{uploader}{artist}"))))
             || other_title == format!("{artist}{title}")
             || other_title == format!("{title}{artist}")
+            || (allow_shared_credits && credited && ms.abs_diff(other_ms) <= 250
+                && (other_title == format!("{credits}{title}")
+                    || other_title == format!("{title}{credits}")
+                    || other_title == format!("{title}by{credits}")))
+    }
+
+    async fn recording_waveform(&self, track: &Value) -> Option<Vec<u8>> {
+        #[derive(serde::Deserialize)]
+        struct Waveform { samples: Vec<u8> }
+        let url = tauri::Url::parse(track["waveform_url"].as_str()?).ok()?;
+        if url.scheme() != "https" || url.host_str() != Some("wave.sndcdn.com") {
+            return None;
+        }
+        let response = self.http.get(url).send().await.ok()?.error_for_status().ok()?;
+        Some(response.json::<Waveform>().await.ok()?.samples)
+    }
+
+    fn similar_waveforms(a: &[u8], b: &[u8]) -> bool {
+        if a.len() != b.len() || a.len() < 1000 {
+            return false;
+        }
+        let variation = a.windows(2).map(|p| p[0].abs_diff(p[1]) as usize).sum::<usize>();
+        let error = a.iter().zip(b).map(|(&x, &y)| x.abs_diff(y) as usize).sum::<usize>();
+        variation > a.len() && error <= 2 * a.len()
     }
 
     async fn match_soundcloud_recording(&self, original: &Value, cid: &str, attempt: u64) -> Option<String> {
@@ -3994,7 +4145,7 @@ impl SoundCloudClient {
             original["title"].as_str()?
         );
         let url = format!(
-            "https://api-v2.soundcloud.com/search/tracks?q={}&limit=30&client_id={}",
+            "https://api-v2.soundcloud.com/search/tracks?q={}&limit=60&client_id={}",
             urlencoding_simple(&query),
             cid
         );
@@ -4010,7 +4161,7 @@ impl SoundCloudClient {
             .as_array()?
             .iter()
             .filter(|t| {
-                Self::same_recording(original, t)
+                Self::same_recording(original, t, true)
                     && t["media"]["transcodings"]
                         .as_array()
                         .is_some_and(|formats| formats.iter().any(Self::full_format))
@@ -4022,7 +4173,17 @@ impl SoundCloudClient {
                 .unwrap_or_default()
                 .abs_diff(t["duration"].as_u64().unwrap_or_default())
         });
+        let mut original_wave = None;
         for track in matches.into_iter().take(3) {
+            // Shared credits can also identify the writer of a cover.
+            if !Self::same_recording(original, track, false) {
+                if original_wave.is_none() {
+                    original_wave = Some(self.recording_waveform(original).await);
+                }
+                let Some(Some(reference)) = &original_wave else { continue };
+                let Some(samples) = self.recording_waveform(track).await else { continue };
+                if !Self::similar_waveforms(reference, &samples) { continue; }
+            }
             let mut denied = false;
             if let Some(url) = self
                 .try_track_formats(track, cid, &mut public, attempt, &mut denied)
@@ -4411,10 +4572,8 @@ impl SoundCloudClient {
 
 
 
-pub async fn login_account(&self, identifier: String, token: Option<String>) -> Result<Value, String> {
-
-
-
+    pub async fn login_account(&self, identifier: String, token: Option<String>) -> Result<Value, String> {
+        let login = self.begin_login()?;
         let raw = identifier.trim();
 
 
@@ -4920,69 +5079,39 @@ pub async fn login_account(&self, identifier: String, token: Option<String>) -> 
 
 
 
-        let mut updated_cfg = self.load_config();
-
-
-
-        updated_cfg.user_id = u_val.get("id").cloned();
-
-
-
-        updated_cfg.user_profile = Some(u_val.clone());
-
-
-
-        if let Some(tok) = resolved_token {
-            let tr = tok.trim().trim_matches(&['"', '\''][..]).trim();
-            if !tr.is_empty() {
-                let clean_tok = if tr.starts_with("OAuth ") {
-                    tr[6..].trim().trim_matches(&['"', '\''][..]).trim().to_string()
-                } else if tr.starts_with("Bearer ") {
-                    tr[7..].trim().trim_matches(&['"', '\''][..]).trim().to_string()
-                } else {
-                    tr.to_string()
-                };
-                updated_cfg.oauth_token = Some(clean_tok);
+        let account = self.update_config(Some(login), |current| {
+            let id = u_val.get("id").cloned();
+            if current.user_id != id {
+                current.cached_likes = None;
+                current.cached_mixed = None;
+                current.mixed_updated_at = None;
+                current.session = None;
+                current.oauth_token = None;
             }
-        }
-
-
-
-        self.save_raw_config(&updated_cfg)?;
-
-
-
-
-
-
-
-        // Fetch liked tracks immediately (up to 500 tracks)
-
-
+            current.user_id = id;
+            current.user_profile = Some(u_val.clone());
+            if let Some(tok) = resolved_token {
+                let trim = |c: char| c.is_whitespace() || c == '"' || c == '\'';
+                let raw = tok.trim_matches(trim);
+                let token = raw.strip_prefix("OAuth ").or_else(|| raw.strip_prefix("Bearer "))
+                    .unwrap_or(raw).trim_matches(trim);
+                if !token.is_empty() {
+                    current.oauth_token = Some(token.to_string());
+                }
+            }
+            Ok(())
+        })?;
 
         let likes = self.get_liked_tracks(500).await.unwrap_or_else(|_| self.load_local_likes());
-
-
-
-        if !likes.is_empty() {
-
-
-
-            updated_cfg.cached_likes = Some(likes.clone());
-
-
-
-            let _ = self.save_config(&updated_cfg);
-
-
-
-        }
-
-
-
-
-
-
+        let updated_cfg = self.update_config(Some(login), |current| {
+            if current.user_id != account.user_id || current.oauth_token != account.oauth_token {
+                return Err("Аккаунт изменился".into());
+            }
+            if !likes.is_empty() {
+                current.cached_likes = Some(likes.clone());
+            }
+            Ok(())
+        })?;
 
         Ok(serde_json::json!({
             "profile": u_val,
@@ -5008,22 +5137,7 @@ pub async fn login_account(&self, identifier: String, token: Option<String>) -> 
 
         // Validate against SoundCloud first: a rejected token must never be persisted,
         // otherwise the UI keeps reporting a stale "signed in" state.
-        match self.login_account(String::new(), Some(clean.to_string())).await {
-            Ok(data) => Ok(data),
-            Err(e) => {
-                let mut cfg = self.load_config();
-                let clean_raw = clean
-                    .strip_prefix("OAuth ")
-                    .or_else(|| clean.strip_prefix("Bearer "))
-                    .unwrap_or(clean)
-                    .trim();
-                if cfg.oauth_token.as_deref() == Some(clean) || cfg.oauth_token.as_deref() == Some(clean_raw) {
-                    cfg.oauth_token = None;
-                    let _ = self.save_raw_config(&cfg);
-                }
-                Err(e)
-            }
-        }
+        self.login_account(String::new(), Some(clean.to_string())).await
     }
 
     pub async fn toggle_like(&self, mut track: FormattedTrack, should_like: bool) -> Result<Option<String>, String> {
@@ -5570,10 +5684,14 @@ pub async fn login_account(&self, identifier: String, token: Option<String>) -> 
 
 
 
-                    let mut updated_cfg = self.load_config();
-                    updated_cfg.cached_mixed = Some(data.clone());
-                    updated_cfg.mixed_updated_at = Some(ts);
-                    let _ = self.save_config(&updated_cfg);
+                    self.update_config(None, |current| {
+                        if current.oauth_token != cfg.oauth_token || current.user_id != cfg.user_id {
+                            return Err("Аккаунт изменился".into());
+                        }
+                        current.cached_mixed = Some(data.clone());
+                        current.mixed_updated_at = Some(ts);
+                        Ok(())
+                    })?;
 
 
 
@@ -6419,7 +6537,7 @@ mod recording_tests {
     fn alternate_requires_full_matching_recording() {
         let source = json!({"id": 1, "title":"46с", "user":{"username":"sekairotten"}, "duration":134106});
         let mut other = json!({"id": 2, "title":"SEKAIROTTEN - 46°C", "duration":134106});
-        let matches = |track: &Value| SoundCloudClient::same_recording(&source, track);
+        let matches = |track: &Value| SoundCloudClient::same_recording(&source, track, false);
         assert!(matches(&other));
         assert!(!matches(&source));
         for suffix in [" (cover)", " instrumental", " slowed", " remix", " preview"] {
@@ -6435,6 +6553,65 @@ mod recording_tests {
         other["duration"] = source["duration"].clone();
         other["policy"] = json!("SNIP");
         assert!(!matches(&other));
+    }
+
+    #[test]
+    fn alternate_accepts_exact_credits_but_rejects_other_versions() {
+        let source = json!({"id":1,"title":"Song","duration":120000,"user":{"username":"A"},
+            "publisher_metadata":{"artist":"A, B"}});
+        let mut other = json!({"id":2,"title":"Song (by A, B)","duration":120002,
+            "user":{"username":"Uploader"},"publisher_metadata":{"artist":"Uploader A"}});
+        let matches = |track: &Value| SoundCloudClient::same_recording(&source, track, true);
+        assert!(!SoundCloudClient::same_recording(&source, &other, false));
+        assert!(matches(&other));
+        for title in ["Song (by A, C)", "Song (by A, B) Remix", "B - Song", "Song (Instrumental)"] {
+            other["title"] = json!(title);
+            assert!(!matches(&other));
+        }
+        other["title"] = json!("Song");
+        assert!(matches(&other));
+        other["duration"] = json!(120500);
+        assert!(!matches(&other));
+        other["duration"] = json!(120000);
+        other["publisher_metadata"]["artist"] = json!("Uploader Another");
+        assert!(!matches(&other));
+    }
+
+    #[test]
+    fn shared_credits_require_matching_audio_levels() {
+        let a = [50, 90, 110, 30].repeat(450);
+        assert!(SoundCloudClient::similar_waveforms(&a, &[51, 89, 110, 31].repeat(450)));
+        assert!(!SoundCloudClient::similar_waveforms(&a, &[90, 50, 110, 30].repeat(450)));
+        assert!(!SoundCloudClient::similar_waveforms(&a, &a[1..]));
+        assert!(!SoundCloudClient::similar_waveforms(&[0; 1800], &[0; 1800]));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires live media services and ffmpeg"]
+    async fn live_playback_check() {
+        let sc = SoundCloudClient::new(std::env::var("ONYX_TEST_CONFIG").unwrap());
+        let mut failed = Vec::new();
+        for id in std::env::var("ONYX_TEST_TRACKS").unwrap().split(',') {
+            let started = std::time::Instant::now();
+            let Ok(url) = sc.resolve_stream_url(json!(id)).await else {
+                failed.push(id.to_owned());
+                continue;
+            };
+            let elapsed = started.elapsed();
+            if url.starts_with("http://127.0.0.1:") {
+                eprintln!("{id}: validated proxy source in {elapsed:?}, decoding requires running app");
+                continue;
+            }
+            let audio = tokio::process::Command::new("ffmpeg")
+                .args(["-nostdin", "-v", "error", "-rw_timeout", "8000000", "-i", &url,
+                       "-t", "2", "-ac", "1", "-ar", "8000", "-f", "s16le", "-"])
+                .output().await.unwrap();
+            eprintln!("{id}: resolved in {elapsed:?}, decoded {} bytes", audio.stdout.len());
+            if !audio.status.success() || audio.stdout.len() < 30000 || audio.stdout.iter().all(|b| *b == 0) {
+                failed.push(id.to_owned());
+            }
+        }
+        assert!(failed.is_empty(), "failed tracks {failed:?}");
     }
 
     #[test]
@@ -6681,42 +6858,3 @@ fn urlencoding_simple(s: &str) -> String {
 
 
 }
-
-
-
-
-
-
-
-#[allow(dead_code)]
-
-
-
-fn simple_str_hash(s: &str) -> u64 {
-
-
-
-    let mut h: u64 = 5381;
-
-
-
-    for b in s.bytes() {
-
-
-
-        h = ((h << 5).wrapping_add(h)).wrapping_add(b as u64);
-
-
-
-    }
-
-
-
-    h
-
-
-
-}
-
-
-

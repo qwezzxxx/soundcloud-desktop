@@ -11314,7 +11314,7 @@
 
 
 
-        console.warn(`[Tauri Mock] Invoke '${cmd}'`, args);
+        console.warn(`[Tauri Mock] Invoke '${cmd}'`);
 
 
 
@@ -16654,7 +16654,7 @@
     function saveLocalDatabase() {
       try {
         const tracksToSave = (allTracks && Array.isArray(allTracks)) ? allTracks.filter(t => t && t.id) : [];
-        localStorage.setItem('sc_saved_likes', JSON.stringify(tracksToSave));
+        if (!currentUser?.id) localStorage.setItem('sc_guest_likes', JSON.stringify(tracksToSave));
         if (currentUser && currentUser.id) {
           localStorage.setItem('sc_user_' + currentUser.id + '_likes', JSON.stringify(tracksToSave));
           if (!getInvoke()) saveUserSettings(currentUser.id, { cached_likes: tracksToSave.slice(0, 500) });
@@ -16676,17 +16676,19 @@
           const raw = localStorage.getItem('sc_user_' + uid + '_likes');
           if (raw) {
             const parsed = JSON.parse(raw);
-            if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+            if (Array.isArray(parsed)) return parsed;
           }
           const uSettings = loadUserSettings(uid);
-          if (uSettings && Array.isArray(uSettings.cached_likes) && uSettings.cached_likes.length > 0) {
+          if (uSettings && Array.isArray(uSettings.cached_likes)) {
             return uSettings.cached_likes;
           }
+          return String(appConfig?.user_id) === uid && Array.isArray(appConfig.cached_likes)
+            ? appConfig.cached_likes : null;
         }
-        const globalRaw = localStorage.getItem('sc_saved_likes');
+        const globalRaw = localStorage.getItem('sc_guest_likes') ?? localStorage.getItem('sc_saved_likes');
         if (globalRaw) {
           const parsed = JSON.parse(globalRaw);
-          if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+          if (Array.isArray(parsed)) return parsed;
         }
         if (appConfig && Array.isArray(appConfig.cached_likes) && appConfig.cached_likes.length > 0) {
           return appConfig.cached_likes;
@@ -16698,6 +16700,7 @@
     }
 
     function saveSessionState(sync = false) {
+      if (isLoggingOut) return;
       try {
         const curTime = audioEngine ? (audioEngine.currentTime || 0) : (window._pendingSeekTime || 0);
         const curTrack = playerSessionTrack;
@@ -17354,30 +17357,10 @@
 
         // Upstream Fisher-Yates shuffle algorithm
     function getShuffleUpcomingIndices() {
-      const candidates = currentQueue.filter((track, index) =>
-        index !== currentTrackIndex && track?.id != null && !shufflePlayedTrackIds.has(String(track.id)));
-      const available = new Set(candidates);
-      shuffleUpcomingTracks = shuffleUpcomingTracks.filter(track => available.has(track));
-      const planned = new Set(shuffleUpcomingTracks);
-      shuffleUpcomingTracks.push(...shuffleArray(candidates.filter(track => !planned.has(track))));
-      const ordered = [];
-      const seenIds = new Set();
-      let previous = currentQueue[currentTrackIndex];
-      while (shuffleUpcomingTracks.length) {
-        const artist = currentStationUrn === 'my_wave' ? waveArtistKey(previous) : '';
-        const different = artist ? shuffleUpcomingTracks.findIndex(track => {
-          const nextArtist = waveArtistKey(track);
-          return nextArtist && nextArtist !== artist;
-        }) : -1;
-        const [track] = shuffleUpcomingTracks.splice(different >= 0 ? different : 0, 1);
-        if (seenIds.has(String(track.id))) continue;
-        seenIds.add(String(track.id));
-        ordered.push(track);
-        previous = track;
-      }
-      shuffleUpcomingTracks = ordered;
-      const indices = new Map(currentQueue.map((track, index) => [track, index]));
-      return ordered.map(track => indices.get(track));
+      const order = WaveEngine.planShuffle(currentQueue, currentTrackIndex, shufflePlayedTrackIds,
+        shuffleUpcomingTracks, shuffleArray, currentStationUrn === 'my_wave');
+      shuffleUpcomingTracks = order.map(index => currentQueue[index]);
+      return order;
     }
 
     function shuffleArray(arr) {
@@ -25226,6 +25209,13 @@
     async function logoutAccount() {
       if (isLoggingOut) return;
       isLoggingOut = true;
+      // Invalidate pending stream lookups and radio requests before detaching audio.
+      ++currentPlayRequestId;
+      ++prefetchGeneration;
+      ++waveStartRequest;
+      isWaveStarting = false;
+      shufflePlayedTrackIds.clear();
+      shuffleUpcomingTracks = [];
 
       // 1. Cancel any active login polling watcher
       if (authPollingTimer) {
@@ -25324,6 +25314,8 @@
         localStorage.removeItem('sc_session_profile');
         localStorage.removeItem('sc_desktop_active_tab');
         localStorage.removeItem('sc_local_database');
+        // Do not reuse the previous profile's legacy cache in guest mode.
+        if (localStorage.getItem('sc_guest_likes') === null) localStorage.setItem('sc_guest_likes', '[]');
         localStorage.removeItem('sc_local_user_profile');
         localStorage.removeItem('sc_last_track');
         localStorage.removeItem('sc_last_track_idx');
@@ -25341,9 +25333,11 @@
         appConfig.last_track = null;
       }
 
+      let logoutFailed = false;
       try {
-        await api.logout();
+        if (getInvoke()) await api.logout();
       } catch (e) {
+        logoutFailed = true;
         console.warn('Logout backend call:', e);
       }
 
@@ -25376,7 +25370,8 @@
       updateModalUserBadge();
       switchTab('tab-home');
 
-      notify('Вы вышли из аккаунта', '👋');
+      if (logoutFailed) notify('Не удалось сохранить выход на диске. Повторите выход после перезапуска.');
+      else notify('Вы вышли из аккаунта', '👋');
 
       setTimeout(() => {
         isLoggingOut = false;

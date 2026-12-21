@@ -2516,7 +2516,43 @@
     });
   }
 
+  // Keep the existing plan across metadata refreshes, even if track objects changed.
+  function planShuffle(queue, current, played, previous, shuffle, separateArtists) {
+    const indices = new Map();
+    const currentId = String(queue[current]?.id);
+    queue.forEach((track, i) => {
+      if (track?.id == null) return;
+      const id = String(track.id);
+      if (id !== currentId && !played.has(id) && !indices.has(id)) indices.set(id, i);
+    });
+    const order = [];
+    for (const track of previous) {
+      const id = String(track.id);
+      if (indices.has(id)) {
+        order.push(indices.get(id));
+        indices.delete(id);
+      }
+    }
+    for (const index of shuffle(Array.from(indices.values()))) order.push(index);
+    if (!separateArtists) return order;
+
+    const artists = order.map(index => waveArtistKey(queue[index]));
+    let last = queue[current] ? waveArtistKey(queue[current]) : '';
+    for (let i = 0; i < order.length; i++) {
+      if (last && (!artists[i] || artists[i] === last)) {
+        let j = i + 1;
+        while (j < order.length && (!artists[j] || artists[j] === last)) j++;
+        if (j === order.length) break;
+        order.splice(i, 0, order.splice(j, 1)[0]);
+        artists.splice(i, 0, artists.splice(j, 1)[0]);
+      }
+      last = artists[i];
+    }
+    return order;
+  }
+
   return {
+    planShuffle,
     WAVE_MOODS,
     normalizeWaveMood,
     waveMetadataText,
