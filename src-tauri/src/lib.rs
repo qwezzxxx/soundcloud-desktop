@@ -1,5 +1,7 @@
 mod auth_server;
 mod linux_audio;
+#[cfg(target_os = "linux")]
+mod resume_cache;
 mod discord;
 #[cfg(target_os = "linux")]
 mod mpris;
@@ -117,16 +119,22 @@ async fn init_app(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<V
         let app_handle = app.clone();
         tokio::spawn(async move {
             let _ = sc_clone.get_profile().await;
-            if let Ok(fetched) = sc_clone.get_liked_tracks(300).await {
-                use tauri::Emitter;
-                let _ = app_handle.emit("likes_updated", &fetched);
+            use tauri::Emitter;
+            match sc_clone.get_liked_tracks(0).await {
+                Ok(fetched) => { let _ = app_handle.emit("likes_updated", &fetched); }
+                Err(reason) => { let _ = app_handle.emit("likes_sync_error", &reason); }
             }
             let _ = sc_clone.get_mixed_selections().await;
             trim_rust_heap();
         });
     }
 
+    #[cfg(target_os = "linux")]
+    let resume_audio = resume_cache::lookup(&app, &cfg);
+    #[cfg(not(target_os = "linux"))]
+    let resume_audio = Value::Null;
     Ok(serde_json::json!({
+        "resumeAudio": resume_audio,
         "config": public_config(cfg)?,
         "likes": likes,
         "user": user,
@@ -160,17 +168,19 @@ async fn login_account(
 
 #[tauri::command]
 async fn logout(state: State<'_, AppState>) -> Result<(), String> {
-    let mut cfg = state.sc.load_config();
-    cfg.oauth_token = Some("".to_string());
-    cfg.user_id = None;
-    cfg.user_profile = None;
-    cfg.cached_likes = Some(Vec::new());
-    cfg.cached_mixed = None;
-    cfg.session = None;
-    cfg.last_tab = Some("tab-home".to_string());
-    state.sc.save_raw_config(&cfg)?;
+    #[cfg(target_os = "linux")]
+    resume_cache::cancel();
+    state.sc.logout()?;
     state.discord.clear_activity();
     Ok(())
+}
+
+#[tauri::command]
+fn cache_active_audio(app: tauri::AppHandle, slot: usize, track: Value) {
+    #[cfg(target_os = "linux")]
+    resume_cache::start(&app, &app.state::<AppState>().sc.load_config(), slot, &track);
+    #[cfg(not(target_os = "linux"))]
+    let _ = (app, slot, track);
 }
 
 #[tauri::command]
@@ -209,12 +219,7 @@ async fn get_likes(limit: Option<usize>, state: State<'_, AppState>) -> Result<V
 
 #[tauri::command]
 async fn sync_likes(state: State<'_, AppState>) -> Result<Vec<FormattedTrack>, String> {
-    state.sc.get_liked_tracks(500).await
-}
-
-#[tauri::command]
-async fn push_local_likes(state: State<'_, AppState>) -> Result<usize, String> {
-    state.sc.push_local_likes_to_soundcloud().await
+    state.sc.get_liked_tracks(0).await
 }
 
 #[tauri::command]
@@ -299,7 +304,12 @@ fn log_debug(msg: String) {
 #[tauri::command]
 async fn get_stream_url(track_id: Value, state: State<'_, AppState>) -> Result<String, String> {
     let started = std::time::Instant::now();
-    let res = state.sc.resolve_stream_url(track_id).await;
+    let res = tokio::time::timeout(
+        std::time::Duration::from_secs(35),
+        state.sc.resolve_stream_url(track_id),
+    )
+    .await
+    .unwrap_or_else(|_| Err("Превышено время ожидания аудиопотока".to_string()));
     match &res {
         Ok(_) => log_debug(format!("[Rust] get_stream_url succeeded in {}ms", started.elapsed().as_millis())),
         Err(err) => log_debug(format!("[Rust] get_stream_url failed in {}ms: {}", started.elapsed().as_millis(), err)),
@@ -619,7 +629,7 @@ fn handle_oauth_navigation(
         match sc_inner.set_oauth_token(&trimmed).await {
             Ok(mut res_data) => {
                 if res_data.get("likes").and_then(Value::as_array).is_none() {
-                    let fresh_likes = sc_inner.get_liked_tracks(500).await.unwrap_or_default();
+                    let fresh_likes = sc_inner.get_liked_tracks(500).await.unwrap_or_else(|_| sc_inner.load_local_likes());
                     if let Some(obj) = res_data.as_object_mut() {
                         if let Ok(val) = serde_json::to_value(&fresh_likes) {
                             obj.insert("likes".to_string(), val);
@@ -785,6 +795,22 @@ pub struct BgPlaybackState {
 pub struct BgPlaybackController {
     pub inner: tokio::sync::Mutex<BgPlaybackState>,
     pub headless_active: AtomicBool,
+}
+
+#[cfg(target_os = "linux")]
+fn save_position_on_exit(app: &tauri::AppHandle) {
+    let bg = app.state::<Arc<BgPlaybackController>>();
+    let Ok(state) = bg.inner.try_lock() else { return };
+    let Some(id) = state.queue.get(state.current_index).and_then(|track| track.get("id")) else {
+        return;
+    };
+    let Ok(audio) = linux_audio::linux_audio_get_state(state.active_slot) else { return };
+    // An idle slot has no position. Keep the saved seek target during startup.
+    if audio.error.is_none() && !audio.ended && (audio.position > 0.0 || audio.duration > 0.0) {
+        if let Err(error) = app.state::<AppState>().sc.save_playback_position(id, audio.position) {
+            log_debug(format!("Failed to save playback position: {error}"));
+        }
+    }
 }
 
 #[tauri::command]
@@ -1018,9 +1044,10 @@ fn start_headless_watcher(app: tauri::AppHandle) {
                 bg.headless_active.store(false, Ordering::Release);
                 break;
             }
-            let (slot, has_audio, is_repeat) = {
+            let (slot, has_audio, is_repeat, track_id) = {
                 let guard = bg.inner.lock().await;
-                (guard.active_slot, guard.has_active_audio, guard.is_repeat)
+                let id = guard.queue.get(guard.current_index).and_then(|track| track.get("id")).cloned();
+                (guard.active_slot, guard.has_active_audio, guard.is_repeat, id)
             };
             if !has_audio {
                 continue;
@@ -1037,21 +1064,13 @@ fn start_headless_watcher(app: tauri::AppHandle) {
                     continue;
                 }
                 ticks += 1;
-                if !st.paused && ticks >= 10 {
+                if !st.paused && st.error.is_none() && ticks >= 10 {
                     ticks = 0;
+                    let Some(id) = track_id else { continue };
                     let sc_clone = app.state::<AppState>().sc.clone();
                     let pos = st.position;
                     let _ = tokio::task::spawn_blocking(move || {
-                        let mut cfg = sc_clone.load_config();
-                        if let Some(sess) = cfg.session.as_mut().and_then(|v| v.as_object_mut()) {
-                            sess.insert("currentTime".to_string(), Value::from(pos));
-                            let now_ms = std::time::SystemTime::now()
-                                .duration_since(std::time::UNIX_EPOCH)
-                                .map(|d| d.as_millis() as u64)
-                                .unwrap_or(0);
-                            sess.insert("savedAt".to_string(), Value::from(now_ms));
-                            let _ = sc_clone.save_config(&cfg);
-                        }
+                        let _ = sc_clone.save_playback_position(&id, pos);
                     }).await;
                 }
             }
@@ -1411,8 +1430,8 @@ pub fn run() {
             get_profile,
             get_likes,
             sync_likes,
-            push_local_likes,
             get_stream_url,
+            cache_active_audio,
             offline::list_offline_tracks,
             offline::download_offline_track,
             toggle_like,
@@ -1494,6 +1513,9 @@ pub fn run() {
                 // Prevent launcher from quitting when windows (like login modal or main hide) are closed
                 if code.is_none() {
                     api.prevent_exit();
+                } else {
+                    #[cfg(target_os = "linux")]
+                    save_position_on_exit(_app_handle);
                 }
             }
         });

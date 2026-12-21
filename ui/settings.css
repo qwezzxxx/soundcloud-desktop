@@ -139,11 +139,11 @@ body:has(#tab-settings.active) footer.ui-panel-glass {
 }
 
 body.theme-custom :is(footer,aside,#custom-titlebar) { color:var(--custom-ink); }
-body.theme-custom :is(#player-title,#wave-card-title,#wave-feed-title) { color:var(--custom-ink) !important; }
-body.theme-custom :is(#player-artist,#wave-card-desc,#wave-btn-subtext) { color:var(--custom-muted) !important; }
+body.theme-custom #player-title { color:var(--custom-ink) !important; }
+body.theme-custom #player-artist { color:var(--custom-muted) !important; }
 body.theme-custom :is(.liked-track-row,.search-result-row) [style*="color: var(--accent)"] { color:var(--custom-mark) !important; }
 
-body.theme-custom :is(#play-btn,#wave-main-btn,.profile-action-primary) {
+body.theme-custom :is(#play-btn,.profile-action-primary) {
   outline:1px solid var(--custom-mark); outline-offset:-1px;
 }
 

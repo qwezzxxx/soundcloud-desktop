@@ -60,66 +60,6 @@ fn stream_url_for_ticket(key: &str) -> Option<tauri::Url> {
     (created.elapsed() < STREAM_TTL).then(|| url.clone())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn proxy_accepts_only_registered_youtube_media() {
-        for rejected in [
-            "http://127.0.0.1:8080/admin",
-            "https://googlevideo.com.example.org/audio",
-            "http://rr1.googlevideo.com/audio",
-            "https://rr1.googlevideo.com:8080/audio",
-            "https://name@rr1.googlevideo.com/audio",
-        ] {
-            assert!(register_youtube_stream(rejected).is_none(), "{rejected}");
-        }
-        let ticket = register_youtube_stream("https://rr1.googlevideo.com/audio").unwrap();
-        let url = tauri::Url::parse(&ticket).unwrap();
-        assert!(is_registered_stream_url(&url));
-        assert!(!ticket.contains("googlevideo.com"));
-        for rejected in [
-            "http://127.0.0.1:49221/stream?key=guessed",
-            "http://127.0.0.1:49221/stream?url=http://127.0.0.1/",
-        ] {
-            assert!(!is_registered_stream_url(&tauri::Url::parse(rejected).unwrap()));
-        }
-    }
-
-    #[tokio::test]
-    async fn playback_probe_rejects_streams_that_only_allow_bounded_ranges() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            while let Ok((mut stream, _)) = listener.accept().await {
-                let mut buffer = [0; 2048];
-                let (_, headers_end) = read_headers(&mut stream, &mut buffer).await.unwrap();
-                let headers = std::str::from_utf8(&buffer[..headers_end]).unwrap();
-                let range = request_header(headers, "Range");
-                let blocked = headers.starts_with("GET /bounded-only ") && range != Some("bytes=0-2047");
-                if blocked {
-                    write_empty(&mut stream, "403 Forbidden").await;
-                } else {
-                    let status = if range.is_some() { "206 Partial Content" } else { "200 OK" };
-                    let response = format!("HTTP/1.1 {status}\r\nContent-Type: audio/mp4\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-                    stream.write_all(response.as_bytes()).await.unwrap();
-                }
-            }
-        });
-        let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(2)).build().unwrap();
-        let blocked = tauri::Url::parse(&format!("http://{address}/bounded-only")).unwrap();
-        let playable = tauri::Url::parse(&format!("http://{address}/playable")).unwrap();
-        assert_eq!(
-            client.get(blocked.clone()).header("Range", "bytes=0-2047").send().await.unwrap().status(),
-            reqwest::StatusCode::PARTIAL_CONTENT
-        );
-        assert!(!youtube_media_supports_playback(&client, &blocked).await);
-        assert!(youtube_media_supports_playback(&client, &playable).await);
-        server.abort();
-    }
-}
-
 fn get_http_client() -> Option<&'static reqwest::Client> {
     HTTP_CLIENT.get_or_init(|| {
         reqwest::Client::builder()
@@ -581,4 +521,64 @@ fn urldecode(input: &str) -> String {
     urlencoding::decode(&with_spaces)
         .map(|cow| cow.into_owned())
         .unwrap_or(with_spaces)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn proxy_accepts_only_registered_youtube_media() {
+        for rejected in [
+            "http://127.0.0.1:8080/admin",
+            "https://googlevideo.com.example.org/audio",
+            "http://rr1.googlevideo.com/audio",
+            "https://rr1.googlevideo.com:8080/audio",
+            "https://name@rr1.googlevideo.com/audio",
+        ] {
+            assert!(register_youtube_stream(rejected).is_none(), "{rejected}");
+        }
+        let ticket = register_youtube_stream("https://rr1.googlevideo.com/audio").unwrap();
+        let url = tauri::Url::parse(&ticket).unwrap();
+        assert!(is_registered_stream_url(&url));
+        assert!(!ticket.contains("googlevideo.com"));
+        for rejected in [
+            "http://127.0.0.1:49221/stream?key=guessed",
+            "http://127.0.0.1:49221/stream?url=http://127.0.0.1/",
+        ] {
+            assert!(!is_registered_stream_url(&tauri::Url::parse(rejected).unwrap()));
+        }
+    }
+
+    #[tokio::test]
+    async fn playback_probe_rejects_streams_that_only_allow_bounded_ranges() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut buffer = [0; 2048];
+                let (_, headers_end) = read_headers(&mut stream, &mut buffer).await.unwrap();
+                let headers = std::str::from_utf8(&buffer[..headers_end]).unwrap();
+                let range = request_header(headers, "Range");
+                let blocked = headers.starts_with("GET /bounded-only ") && range != Some("bytes=0-2047");
+                if blocked {
+                    write_empty(&mut stream, "403 Forbidden").await;
+                } else {
+                    let status = if range.is_some() { "206 Partial Content" } else { "200 OK" };
+                    let response = format!("HTTP/1.1 {status}\r\nContent-Type: audio/mp4\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    stream.write_all(response.as_bytes()).await.unwrap();
+                }
+            }
+        });
+        let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(2)).build().unwrap();
+        let blocked = tauri::Url::parse(&format!("http://{address}/bounded-only")).unwrap();
+        let playable = tauri::Url::parse(&format!("http://{address}/playable")).unwrap();
+        assert_eq!(
+            client.get(blocked.clone()).header("Range", "bytes=0-2047").send().await.unwrap().status(),
+            reqwest::StatusCode::PARTIAL_CONTENT
+        );
+        assert!(!youtube_media_supports_playback(&client, &blocked).await);
+        assert!(youtube_media_supports_playback(&client, &playable).await);
+        server.abort();
+    }
 }

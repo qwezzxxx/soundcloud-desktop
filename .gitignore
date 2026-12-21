@@ -50,3 +50,6 @@ custom_wallpaper.dat
 whisper/
 models/
 lyrics_cache/
+
+# Legacy copy of ui/logo.png
+/icon.png
