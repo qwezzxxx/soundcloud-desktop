@@ -390,6 +390,8 @@ struct LikesCache {
     tracks: Vec<FormattedTrack>,
     #[serde(default)]
     changes: HashMap<String, Vec<FormattedTrack>>,
+    #[serde(default)]
+    libraries: HashMap<String, Vec<FormattedTrack>>,
 }
 
 impl LikesCache {
@@ -401,7 +403,7 @@ impl LikesCache {
         let tracks = if self.account.as_deref().is_none_or(|owner| owner == account) {
             self.tracks.as_slice()
         } else {
-            &[]
+            self.libraries.get(account).map(Vec::as_slice).unwrap_or_default()
         };
         let Some(changes) = self.changes.get(account) else {
             return tracks.to_vec();
@@ -412,7 +414,16 @@ impl LikesCache {
         ).collect()
     }
 
-    fn update_remote(&mut self, tracks: Vec<FormattedTrack>, account: &str, complete: bool, reconcile: bool) {
+    fn update_remote(&mut self, mut tracks: Vec<FormattedTrack>, account: &str, complete: bool, reconcile: bool) {
+        // Absence from a remote page is never a local deletion. Apply explicit
+        // unlikes before clearing confirmed changes, including on an empty page.
+        if self.account.as_deref().is_some_and(|owner| owner != account) {
+            let previous = self.account.take().unwrap();
+            self.libraries.insert(previous, std::mem::take(&mut self.tracks));
+            self.tracks = self.libraries.remove(account).unwrap_or_default();
+        }
+        let removed: HashSet<_> = self.changes.get(account).into_iter().flatten()
+            .filter(|t| !t.liked).map(|t| Self::track_id(&t.id)).collect();
         if reconcile {
             if let Some(changes) = self.changes.get_mut(account) {
                 let remote_ids: HashSet<_> = tracks.iter().map(|track| Self::track_id(&track.id)).collect();
@@ -423,6 +434,12 @@ impl LikesCache {
             }
         }
         self.account = Some(account.to_owned());
+        tracks.append(&mut self.tracks);
+        let mut seen = HashSet::new();
+        tracks.retain(|t| {
+            let id = Self::track_id(&t.id);
+            !removed.contains(&id) && seen.insert(id)
+        });
         self.tracks = tracks;
     }
 }
@@ -473,6 +490,50 @@ mod likes_tests {
         assert!(cache.changes["account"].is_empty());
     }
 
+    #[test]
+    fn library_survives_partial_empty_and_cross_account_refreshes() {
+        let mut cache = LikesCache::default();
+        cache.update_remote((1..=700).map(|id| track(Value::from(id), true)).collect(), "a", true, true);
+        cache.update_remote(vec![track(Value::from("1"), true)], "a", false, true);
+        assert_eq!(cache.visible_tracks("a").len(), 700);
+        cache.update_remote(vec![], "b", true, true);
+        assert!(cache.visible_tracks("b").is_empty());
+        let mut cache: LikesCache = serde_json::from_slice(&serde_json::to_vec(&cache).unwrap()).unwrap();
+        assert_eq!(cache.visible_tracks("a").len(), 700);
+        cache.changes.insert("a".into(), vec![track(Value::from(1), false)]);
+        cache.update_remote(vec![], "a", true, true);
+        assert_eq!(cache.visible_tracks("a").len(), 699);
+        assert!(cache.changes["a"].is_empty());
+    }
+
+    #[tokio::test]
+    async fn rate_limited_edits_survive_restart_and_only_latest_intent_is_sent() {
+        let folder = std::env::temp_dir().join(format!("onyx-pending-test-{}", std::process::id()));
+        fs::create_dir(&folder).unwrap();
+        let path = folder.join("config.json");
+        let client = SoundCloudClient::new(&path);
+        let mut cfg = client.load_config();
+        cfg.user_id = Some(Value::from(42));
+        cfg.oauth_token = Some("test-only".into());
+        client.save_raw_config(&cfg).unwrap();
+        client.set_like_rate_limited(std::time::Duration::from_secs(60));
+        let item = track(Value::from(7), true);
+        assert!(client.toggle_like(item.clone(), true).await.unwrap().unwrap().contains("429"));
+        let restarted = SoundCloudClient::new(&path);
+        assert_eq!(restarted.load_local_likes().len(), 1);
+        restarted.set_like_rate_limited(std::time::Duration::from_secs(60));
+        assert!(restarted.toggle_like(item, false).await.unwrap().is_some());
+        assert!(restarted.send_like_change(&cfg, "7", true).await.unwrap().is_none());
+        assert!(restarted.retry_like_changes(&cfg).await.unwrap_err().contains("429"));
+        assert!(restarted.load_local_likes().is_empty());
+        let cache = restarted.load_likes_cache(&cfg).unwrap();
+        assert_eq!(cache.changes["42"].len(), 1);
+        assert!(!cache.changes["42"][0].liked);
+        fs::remove_file(folder.join("likes-state.json")).unwrap();
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(folder).unwrap();
+    }
+
     #[tokio::test]
     async fn guest_like_and_unlike_survive_reload_with_a_legacy_cache() {
         let folder = std::env::temp_dir().join(format!("onyx-likes-test-{}", std::process::id()));
@@ -487,9 +548,13 @@ mod likes_tests {
         assert_eq!(client.toggle_like(track.clone(), false).await.unwrap(), None);
         let restarted = SoundCloudClient::new(&config_path);
         assert!(restarted.load_local_likes().is_empty());
-        assert_eq!(restarted.toggle_like(track, true).await.unwrap(), None);
+        assert_eq!(restarted.toggle_like(track.clone(), true).await.unwrap(), None);
         assert_eq!(SoundCloudClient::new(&config_path).load_local_likes().len(), 1);
 
+        let state = folder.join("likes-state.json");
+        fs::write(&state, b"{").unwrap();
+        assert!(restarted.toggle_like(track, true).await.is_err());
+        assert_eq!(fs::read(&state).unwrap(), b"{");
         fs::remove_file(legacy_path).unwrap();
         fs::remove_file(folder.join("likes-state.json")).unwrap();
         fs::remove_dir(folder).unwrap();
@@ -657,7 +722,9 @@ impl SoundCloudClient {
     pub fn load_local_likes(&self) -> Vec<FormattedTrack> {
         let _guard = self.likes_revision.lock().unwrap_or_else(|e| e.into_inner());
         let cfg = self.load_config();
-        self.load_likes_cache(&cfg).visible_tracks(&Self::likes_account(&cfg))
+        self.load_likes_cache(&cfg)
+            .map(|cache| cache.visible_tracks(&Self::likes_account(&cfg)))
+            .unwrap_or_else(|_| cfg.cached_likes.unwrap_or_default())
     }
 
     fn likes_account(cfg: &AppConfig) -> String {
@@ -666,18 +733,19 @@ impl SoundCloudClient {
             .map(LikesCache::track_id).unwrap_or_default()
     }
 
-    fn load_likes_cache(&self, cfg: &AppConfig) -> LikesCache {
-        if let Ok(content) = fs::read_to_string(self.likes_path().with_file_name("likes-state.json")) {
-            if let Ok(cache) = serde_json::from_str::<LikesCache>(&content) {
-                return cache;
-            }
+    fn load_likes_cache(&self, cfg: &AppConfig) -> Result<LikesCache, String> {
+        match fs::read(self.likes_path().with_file_name("likes-state.json")) {
+            Ok(bytes) => return serde_json::from_slice(&bytes)
+                .map_err(|e| format!("Не удалось прочитать likes-state.json. Файл сохранён без изменений: {e}")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(format!("Не удалось открыть likes-state.json: {e}")),
         }
-        if let Ok(content) = fs::read_to_string(self.likes_path()) {
-            if let Ok(tracks) = serde_json::from_str::<Vec<FormattedTrack>>(&content) {
-                return LikesCache { tracks, ..LikesCache::default() };
-            }
-        }
-        LikesCache { tracks: cfg.cached_likes.clone().unwrap_or_default(), ..LikesCache::default() }
+        let tracks = match fs::read(self.likes_path()) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| format!("Ошибка чтения likes.json: {e}"))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => cfg.cached_likes.clone().unwrap_or_default(),
+            Err(e) => return Err(format!("Не удалось открыть likes.json: {e}")),
+        };
+        Ok(LikesCache { tracks, ..LikesCache::default() })
     }
 
     fn save_likes_cache(&self, cache: &LikesCache) -> Result<(), String> {
@@ -907,157 +975,31 @@ impl SoundCloudClient {
         Ok((numeric_id, token))
     }
 
-    pub async fn fetch_remote_liked_ids(
-        &self,
-        user_id: i64,
-        token: &str,
-        client_id: &str,
-    ) -> Result<std::collections::HashSet<String>, String> {
-        let mut ids = std::collections::HashSet::new();
-        let mut next_url = Some(format!(
-            "https://api-v2.soundcloud.com/users/{}/track_likes?client_id={}&limit=50&linked_partitioning=1",
-            user_id, client_id
-        ));
-        let mut pages = 0;
-
-        while let Some(url) = next_url {
-            pages += 1;
-            if pages > 20 || ids.len() >= 1000 {
-                break;
-            }
-
-            let req = self.http.get(&url)
-                .header("Authorization", token)
-                .header("User-Agent", USER_AGENT)
-                .header("Accept", "application/json")
-                .header("Origin", "https://soundcloud.com")
-                .header("Referer", "https://soundcloud.com/");
-
-            let res = req.send().await.map_err(|e| e.to_string())?;
-            let status = res.status().as_u16();
-            if status == 429 {
-                return Err("SoundCloud временно ограничил запросы (429 Too Many Requests).".to_string());
-            }
-            if !res.status().is_success() {
-                break;
-            }
-
-            let body: Value = res.json().await.map_err(|e| e.to_string())?;
-            let collection = body.get("collection").and_then(|v| v.as_array());
-            if let Some(items) = collection {
-                if items.is_empty() {
-                    break;
-                }
-                for item in items {
-                    let track_obj = if item.get("track").is_some() {
-                        item.get("track").unwrap()
-                    } else {
-                        item
-                    };
-                    if let Some(id_val) = track_obj.get("id") {
-                        let id_str = if let Some(n) = id_val.as_i64() {
-                            n.to_string()
-                        } else if let Some(s) = id_val.as_str() {
-                            s.to_string()
-                        } else {
-                            id_val.to_string().trim_matches(&['"', '\''][..]).to_string()
-                        };
-                        if !id_str.is_empty() && id_str != "null" {
-                            ids.insert(id_str);
-                        }
-                    }
-                }
-            } else {
-                break;
-            }
-
-            let next = body.get("next_href").and_then(Value::as_str);
-            if next.is_some_and(|url| !is_soundcloud_api_url(url)) {
-                return Err("Некорректная страница лайков SoundCloud".to_string());
-            }
-            next_url = next.map(|s| {
-                if !s.contains("client_id=") {
-                    let sep = if s.contains('?') { "&" } else { "?" };
-                    format!("{}{}client_id={}", s, sep, client_id)
-                } else {
-                    s.to_string()
-                }
-            });
-        }
-
-        Ok(ids)
-    }
-
-    pub async fn push_local_likes_to_soundcloud(&self) -> Result<usize, String> {
-        if self.is_like_rate_limited() {
-            return Err("SoundCloud кулдаун 429 активен. Автоматическая отправка лайков приостановлена.".to_string());
-        }
-        let (user_id, token) = match self.ensure_active_user().await {
-            Ok(pair) => pair,
-            Err(_) => return Ok(0),
+    // Only replay explicit edits. A cached track alone is never permission
+    // to re-like it on SoundCloud.
+    async fn retry_like_changes(&self, cfg: &AppConfig) -> Result<(), String> {
+        let account = Self::likes_account(cfg);
+        if account.is_empty() { return Ok(()); }
+        let pending = {
+            let _guard = self.likes_revision.lock().unwrap_or_else(|e| e.into_inner());
+            self.load_likes_cache(cfg)?.changes.remove(&account).unwrap_or_default()
         };
-        let client_id = self.get_client_id().await;
-        let local_tracks = self.load_local_likes();
-        if local_tracks.is_empty() {
-            return Ok(0);
+        let mut sent = 0;
+        for change in pending.iter().rev() {
+            let id = LikesCache::track_id(&change.id);
+            if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) { continue; }
+            if sent >= 10 {
+                return Err("Остальные изменения сохранены в очереди".into());
+            }
+            if sent > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+            }
+            if let Some(reason) = self.send_like_change(cfg, &id, change.liked).await? {
+                return Err(reason);
+            }
+            sent += 1;
         }
-
-        // Fetch currently liked tracks directly from SoundCloud API v2 (WITHOUT local cache merge)
-        let remote_ids = match self.fetch_remote_liked_ids(user_id, &token, &client_id).await {
-            Ok(ids) => ids,
-            Err(e) => {
-                // If remote fetch failed (e.g. rate limited or offline), abort safely without spamming
-                return Err(e);
-            }
-        };
-
-        let mut pushed = 0;
-        for track in local_tracks {
-            let id_str = if let Some(n) = track.id.as_i64() {
-                n.to_string()
-            } else if let Some(s) = track.id.as_str() {
-                s.to_string()
-            } else {
-                track.id.to_string().trim_matches(&['"', '\''][..]).to_string()
-            };
-            if id_str.is_empty() || id_str == "null" {
-                continue;
-            }
-
-            // Skip tracks that are ALREADY liked on SoundCloud
-            if remote_ids.contains(&id_str) {
-                continue;
-            }
-
-            let put_url = format!(
-                "https://api-v2.soundcloud.com/users/{}/track_likes/{}?client_id={}",
-                user_id, id_str, client_id
-            );
-            let res = self.http.put(&put_url)
-                .header("Authorization", &token)
-                .header("Origin", "https://soundcloud.com")
-                .header("Referer", "https://soundcloud.com/")
-                .header("User-Agent", USER_AGENT)
-                .header("Accept", "application/json, text/javascript, */*; q=0.01")
-                .header("Content-Length", "0")
-                .body("")
-                .send()
-                .await;
-
-            if let Ok(r) = res {
-                let st = r.status().as_u16();
-                if st == 200 || st == 201 || st == 204 {
-                    pushed += 1;
-                } else if st == 429 {
-                    self.set_like_rate_limited(std::time::Duration::from_secs(1800));
-                    return Err("SoundCloud временно заблокировал добавление лайков (рейт-лимит 429). Подождите 15-30 минут.".to_string());
-                }
-            }
-
-            // Polite delay between requests to never trigger rate limits
-            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-        }
-        Ok(pushed)
+        Ok(())
     }
 
     pub async fn refresh_dynamic_client_id(&self) -> Option<String> {
@@ -3048,6 +2990,7 @@ impl SoundCloudClient {
     pub async fn get_liked_tracks(&self, limit: usize) -> Result<Vec<FormattedTrack>, String> {
         let _refresh_guard = self.likes_refresh.lock().await;
         let (cfg, revision_at_start) = {
+            let _requests = self.like_requests.lock().await;
             let revision = self.likes_revision.lock().unwrap_or_else(|e| e.into_inner());
             (self.load_config(), *revision)
         };
@@ -3099,19 +3042,24 @@ impl SoundCloudClient {
         }
 
         let mut all_tracks: Vec<FormattedTrack> = Vec::new();
-        let target_limit = if limit == 0 { 500 } else { limit };
+        if self.is_like_rate_limited() {
+            return Err("SoundCloud временно ограничил лайки (429)".into());
+        }
+        let mut seen_ids = HashSet::new();
         let mut fetched = false;
         let mut complete = false;
 
         'endpoints: for start_url in candidate_endpoints {
             all_tracks.clear();
             let mut next_url = Some(start_url);
-            let mut pages = 0;
+            seen_ids.clear();
+            let mut visited = HashSet::new();
 
             while let Some(url) = next_url {
-                pages += 1;
-                if pages > 20 || all_tracks.len() >= target_limit {
-                    break;
+                if limit > 0 && all_tracks.len() >= limit { break; }
+                if !visited.insert(url.clone()) { break; }
+                if visited.len() > 1 {
+                    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
                 }
 
                 let mut req = self.http.get(&url)
@@ -3144,6 +3092,10 @@ impl SoundCloudClient {
                     }
                 }
 
+                if res.status().as_u16() == 429 {
+                    self.set_like_rate_limited(std::time::Duration::from_secs(1800));
+                    return Err("SoundCloud временно ограничил лайки (429)".into());
+                }
                 if !res.status().is_success() {
                     continue 'endpoints;
                 }
@@ -3164,7 +3116,7 @@ impl SoundCloudClient {
 
                         if track_obj.get("id").is_some() && track_obj.get("title").is_some() {
                             let tid = track_obj.get("id").cloned().unwrap_or(Value::Null);
-                            if !all_tracks.iter().any(|t| t.id == tid) {
+                            if !tid.is_null() && seen_ids.insert(LikesCache::track_id(&tid)) {
                                 all_tracks.push(Self::format_track(track_obj, true));
                             }
                         }
@@ -3173,6 +3125,7 @@ impl SoundCloudClient {
                     continue 'endpoints;
                 }
 
+                if !matches!(body.get("next_href"), Some(Value::Null | Value::String(_))) { break; }
                 let next = body.get("next_href").and_then(Value::as_str);
                 if next.is_some_and(|url| !is_soundcloud_api_url(url)) { break; }
                 next_url = next.map(|s| {
@@ -3193,16 +3146,32 @@ impl SoundCloudClient {
             break;
         }
 
-        let revision = self.likes_revision.lock().unwrap_or_else(|e| e.into_inner());
-        let current_cfg = self.load_config();
-        let account = Self::likes_account(&current_cfg);
-        let mut cache = self.load_likes_cache(&current_cfg);
-        let save_account = if !account.is_empty() { account.clone() } else { active_user_id.clone() };
-        if fetched && (active_user_id == account || account.is_empty()) && current_cfg.oauth_token == cfg.oauth_token {
-            cache.update_remote(all_tracks, &save_account, complete, *revision == revision_at_start);
-            self.save_likes_cache(&cache)?;
+        if !fetched || (limit == 0 && !complete) {
+            return Err("Не удалось загрузить все лайки. Локальная библиотека сохранена".into());
         }
-        Ok(cache.visible_tracks(&save_account))
+        let current_cfg = {
+            let revision = self.likes_revision.lock().unwrap_or_else(|e| e.into_inner());
+            let current = self.load_config();
+            let account = Self::likes_account(&current);
+            if account.is_empty() || active_user_id != account || current.oauth_token != cfg.oauth_token {
+                return Err("Сессия SoundCloud изменилась".into());
+            }
+            let mut cache = self.load_likes_cache(&current)?;
+            cache.update_remote(all_tracks, &account, complete && token_opt.is_some(), *revision == revision_at_start);
+            self.save_likes_cache(&cache)?;
+            current
+        };
+        if limit == 0 {
+            if token_opt.is_none() && cfg.oauth_token.as_deref().is_some_and(|t| !t.is_empty()) {
+                return Err("Для отправки изменений войдите в SoundCloud заново".into());
+            }
+            self.retry_like_changes(&current_cfg).await?;
+            let latest = self.load_config();
+            if latest.oauth_token != current_cfg.oauth_token || Self::likes_account(&latest) != active_user_id {
+                return Err("Сессия SoundCloud изменилась".into());
+            }
+        }
+        Ok(self.load_local_likes())
     }
 
     pub fn find_yt_dlp() -> std::path::PathBuf {
@@ -5063,12 +5032,10 @@ pub async fn login_account(&self, identifier: String, token: Option<String>) -> 
             return Err("У трека нет идентификатора".to_string());
         }
 
-        // Preserve the order of consecutive likes and unlikes on SoundCloud.
-        let _request_guard = self.like_requests.lock().await;
         let cfg = {
             let mut revision = self.likes_revision.lock().unwrap_or_else(|e| e.into_inner());
             let cfg = self.load_config();
-            let mut cache = self.load_likes_cache(&cfg);
+            let mut cache = self.load_likes_cache(&cfg)?;
             let account = Self::likes_account(&cfg);
             cache.account.get_or_insert_with(|| account.clone());
             let changes = cache.changes.entry(account).or_default();
@@ -5080,12 +5047,33 @@ pub async fn login_account(&self, identifier: String, token: Option<String>) -> 
             cfg
         };
 
+        // The disk write already succeeded. A later network or session error
+        // must not trigger the UI's rollback path.
+        Ok(self.send_like_change(&cfg, &id, should_like).await.unwrap_or_else(Some))
+    }
+
+    async fn send_like_change(&self, cfg: &AppConfig, id: &str, should_like: bool) -> Result<Option<String>, String> {
+        // Persist edits before waiting for the network. Recheck after acquiring
+        // the request lock so an older retry cannot undo a newer click.
+        let _request_guard = self.like_requests.lock().await;
+        let account = Self::likes_account(cfg);
+        if account.is_empty() { return Ok(None); }
+        {
+            let _guard = self.likes_revision.lock().unwrap_or_else(|e| e.into_inner());
+            let current = self.load_config();
+            if Self::likes_account(&current) != account || current.oauth_token != cfg.oauth_token {
+                return Err("Сессия SoundCloud изменилась".into());
+            }
+            if !self.load_likes_cache(cfg)?.changes.get(&account).into_iter().flatten()
+                .any(|t| LikesCache::track_id(&t.id) == id && t.liked == should_like) {
+                return Ok(None);
+            }
+        }
         if !id.bytes().all(|byte| byte.is_ascii_digit()) {
             return Ok(None);
         }
-        let account = Self::likes_account(&cfg);
-        let Some(saved_token) = self.auth_header(&cfg) else {
-            return Ok((!account.is_empty()).then(|| "Для синхронизации войдите в SoundCloud".to_string()));
+        let Some(saved_token) = self.auth_header(cfg) else {
+            return Ok(Some("Для синхронизации войдите в SoundCloud".to_string()));
         };
         if self.is_like_rate_limited() {
             return Ok(Some("SoundCloud временно ограничил лайки (429)".to_string()));
@@ -5095,7 +5083,7 @@ pub async fn login_account(&self, identifier: String, token: Option<String>) -> 
             Ok(session) => session,
             Err(err) => return Ok(Some(err)),
         };
-        if saved_token != token || (!account.is_empty() && account != user_id.to_string()) {
+        if saved_token != token || account != user_id.to_string() {
             return Ok(Some("Сессия SoundCloud изменилась".to_string()));
         }
 

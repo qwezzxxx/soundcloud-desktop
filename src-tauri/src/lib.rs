@@ -117,9 +117,10 @@ async fn init_app(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<V
         let app_handle = app.clone();
         tokio::spawn(async move {
             let _ = sc_clone.get_profile().await;
-            if let Ok(fetched) = sc_clone.get_liked_tracks(300).await {
-                use tauri::Emitter;
-                let _ = app_handle.emit("likes_updated", &fetched);
+            use tauri::Emitter;
+            match sc_clone.get_liked_tracks(0).await {
+                Ok(fetched) => { let _ = app_handle.emit("likes_updated", &fetched); }
+                Err(reason) => { let _ = app_handle.emit("likes_sync_error", &reason); }
             }
             let _ = sc_clone.get_mixed_selections().await;
             trim_rust_heap();
@@ -209,12 +210,7 @@ async fn get_likes(limit: Option<usize>, state: State<'_, AppState>) -> Result<V
 
 #[tauri::command]
 async fn sync_likes(state: State<'_, AppState>) -> Result<Vec<FormattedTrack>, String> {
-    state.sc.get_liked_tracks(500).await
-}
-
-#[tauri::command]
-async fn push_local_likes(state: State<'_, AppState>) -> Result<usize, String> {
-    state.sc.push_local_likes_to_soundcloud().await
+    state.sc.get_liked_tracks(0).await
 }
 
 #[tauri::command]
@@ -624,7 +620,7 @@ fn handle_oauth_navigation(
         match sc_inner.set_oauth_token(&trimmed).await {
             Ok(mut res_data) => {
                 if res_data.get("likes").and_then(Value::as_array).is_none() {
-                    let fresh_likes = sc_inner.get_liked_tracks(500).await.unwrap_or_default();
+                    let fresh_likes = sc_inner.get_liked_tracks(500).await.unwrap_or_else(|_| sc_inner.load_local_likes());
                     if let Some(obj) = res_data.as_object_mut() {
                         if let Ok(val) = serde_json::to_value(&fresh_likes) {
                             obj.insert("likes".to_string(), val);
@@ -1416,7 +1412,6 @@ pub fn run() {
             get_profile,
             get_likes,
             sync_likes,
-            push_local_likes,
             get_stream_url,
             offline::list_offline_tracks,
             offline::download_offline_track,

@@ -14620,7 +14620,6 @@
       if (getInvoke()) {
         pendingLikeWrites.delete(strId);
         pendingLikeWrites.set(strId, change);
-        showLikeSyncStatus('');
       }
 
 
@@ -15026,7 +15025,10 @@
       if (!getInvoke()) return;
 
       try {
-        await api.toggleLike(change, newLikedState);
+        const warning = await api.toggleLike(change, newLikedState);
+        if (warning && pendingLikeWrites.get(strId) === change) {
+          showLikeSyncStatus('Сохранено локально', warning);
+        }
       } catch (err) {
         if (pendingLikeWrites.get(strId) === change) {
           pendingLikeWrites.delete(strId);
@@ -21761,7 +21763,7 @@
 
 
 
-        libSync.textContent = isLoggedIn ? 'Синхронизировано с SoundCloud' : 'Не авторизован';
+        libSync.textContent = isLoggedIn ? 'SoundCloud' : 'Не авторизован';
 
 
 
@@ -24270,6 +24272,7 @@
 
 
           const fresh = await api.syncLikes();
+          showLikeSyncStatus('');
 
 
 
@@ -24286,6 +24289,7 @@
 
 
             allTracks = mergePendingLikes(fresh);
+            saveLocalDatabase();
 
 
 
@@ -24397,7 +24401,7 @@
 
 
 
-            notify(`Синхронизировано ${fresh.length} треков с SoundCloud!`, '✨');
+            notify(`В локальной библиотеке ${fresh.length} треков`, '✨');
 
 
 
@@ -24437,6 +24441,7 @@
 
 
 
+          showLikeSyncStatus('Синхронизация отложена', String(err));
           notify(`Ошибка синхронизации: ${err}`, '⚠️');
 
 
@@ -24834,14 +24839,14 @@
 
 
     
-    // FAST HIGH-FREQUENCY CLOUD SYNC ENGINE
+    // Full library refresh and pending edits
     isSyncingLikes = false;
     lastSyncTimestamp = 0;
 
     async function fastSyncLikes(isManual = false) {
       const now = Date.now();
       if (isSyncingLikes) return;
-      if (!isManual && (now - lastSyncTimestamp < 25000)) return;
+      if (!isManual && (now - lastSyncTimestamp < 120000)) return;
 
       isSyncingLikes = true;
       lastSyncTimestamp = now;
@@ -24855,13 +24860,13 @@
         const fresh = await api.syncLikes();
         if (Array.isArray(fresh)) {
           const oldLen = allTracks.length;
-          const oldFirstId = oldLen > 0 ? (allTracks[0].id || allTracks[0].urn) : null;
-          const newFirstId = fresh.length > 0 ? (fresh[0].id || fresh[0].urn) : null;
+          showLikeSyncStatus('');
+          const previous = allTracks;
 
           fresh.forEach(t => { if (t) t.liked = true; });
           allTracks = mergePendingLikes(fresh);
-          const diff = fresh.length - oldLen;
-          const changed = oldFirstId !== newFirstId || diff !== 0;
+          const diff = allTracks.length - oldLen;
+          const changed = diff !== 0 || allTracks.some((track, i) => String(previous[i]?.id) !== String(track.id));
           if (changed || isManual) {
             if (!playerSessionTrack && getActiveTabId() === 'tab-library') syncQueueFromLikes();
             saveLocalDatabase();
@@ -24876,20 +24881,21 @@
             const countText = diff > 0 ? `+${diff}` : `${diff}`;
             notify(`Медиатека обновлена! (${countText} трек.)`, '✓');
           } else if (isManual) {
-            notify('Медиатека синхронизирована (все треки актуальны)', '✓');
+            notify('Медиатека обновлена', '✓');
           }
         }
-      } catch (err) {
-        if (isManual) notify('Ошибка синхронизации', '✕');
-      } finally {
-        isSyncingLikes = false;
-        if (syncIcon) syncIcon.classList.remove('animate-spin');
-        if (syncBtn) syncBtn.classList.remove('opacity-75');
         const syncText = document.getElementById('lib-sync-text');
         if (syncText) {
           const d = new Date();
           syncText.textContent = `Синхронизировано в ${d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
         }
+      } catch (err) {
+        showLikeSyncStatus('Синхронизация отложена', String(err));
+        if (isManual) notify(String(err), '✕');
+      } finally {
+        isSyncingLikes = false;
+        if (syncIcon) syncIcon.classList.remove('animate-spin');
+        if (syncBtn) syncBtn.classList.remove('opacity-75');
       }
     }
     window.fastSyncLikes = fastSyncLikes;
@@ -24899,6 +24905,10 @@
     if (quickSyncBtn) {
       quickSyncBtn.addEventListener('click', () => fastSyncLikes(true));
     }
+
+    window.addEventListener('online', () => {
+      if (currentUser || appConfig?.hasToken) fastSyncLikes(true);
+    });
 
     // Auto-sync on window focus (e.g. returning from browser/phone where you liked a track)
     window.addEventListener('focus', () => {
@@ -24926,7 +24936,12 @@
         // Listen for real-time background likes updates from backend
         if (window.__TAURI__ && window.__TAURI__.event && window.__TAURI__.event.listen) {
           try {
+            window.__TAURI__.event.listen('likes_sync_error', (event) => {
+              if (!isLoggingOut) showLikeSyncStatus('Синхронизация отложена', String(event.payload));
+            });
             window.__TAURI__.event.listen('likes_updated', (event) => {
+              if (isLoggingOut) return;
+              showLikeSyncStatus('');
               if (Array.isArray(event.payload)) {
                 allTracks = mergePendingLikes(event.payload);
                 allTracks.forEach(t => { if (t) t.liked = true; });
