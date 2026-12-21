@@ -19622,6 +19622,7 @@
     let waveLastFrame = 0;
     let wavePhase = 0;
     let wavePulse = 0;
+    let waveSwell = 0;
     let waveBody = 0;
     let waveDetail = 0;
 
@@ -19636,22 +19637,26 @@
     }
 
     function drawWaveLines() {
-      const height = 43 + 15 * waveBody + 40 * wavePulse;
-      waveGlow.setAttribute('opacity', (.16 + .22 * waveBody + .62 * wavePulse).toFixed(2));
+      const height = 43 + 16 * waveBody + 25 * wavePulse + 13 * waveSwell;
+      waveGlow.setAttribute('opacity', (.16 + .22 * waveBody + .4 * wavePulse + .22 * waveSwell).toFixed(2));
       const count = waveLines.children.length;
       for (let i = 0; i < count; i++) {
         const strand = i / (count - 1) - .5;
+        // Let the back strands follow the beat slightly later than the front.
+        const lift = waveSwell + (wavePulse - waveSwell) * (strand + .5);
+        const spread = 2.25 + 1.15 * lift + .38 * waveDetail;
         let path = 'M0 100';
         let previous = 100;
         for (let x = 20; x <= 800; x += 20) {
           const t = x / 800;
           const envelope = Math.sin(Math.PI * t) ** .76;
-          const phase = t * 11 - wavePhase + strand * (2.25 + .95 * wavePulse + .26 * waveDetail);
+          const phase = t * 11 - wavePhase + strand * spread;
           const bend = Math.sin(t * 7 + wavePhase * .68 - strand * 2);
-          const contour = .67 * Math.sin(phase + bend * .8) +
-            .33 * Math.sin(phase * 1.7 + waveDetail * 2 - strand * 3);
+          const ripple = waveDetail * .32 * Math.sin(t * 19 - wavePhase * 2.2 + strand);
+          const contour = .67 * Math.sin(phase + bend * (.8 + .32 * lift)) +
+            .33 * Math.sin(phase * 1.7 + ripple - strand * 3);
           // Round out the crest on a beat without clipping its tip.
-          const gain = 1 + .36 * wavePulse * (1 - contour * contour);
+          const gain = 1 + .38 * lift * (1 - contour * contour);
           const y = 100 + height * envelope * contour * gain;
           path += ` Q${x - 20} ${previous.toFixed(1)} ${x - 10} ${((previous + y) / 2).toFixed(1)}`;
           previous = y;
@@ -19665,7 +19670,7 @@
     function resetWaveMotion() {
       if (!waveLastFrame) return;
       waveLastFrame = 0;
-      wavePhase = wavePulse = waveBody = waveDetail = 0;
+      wavePhase = wavePulse = waveSwell = waveBody = waveDetail = 0;
       waveFloor.fill(0);
       waveTargets.fill(0);
       drawWaveLines();
@@ -19688,18 +19693,20 @@
         const rise = level - waveFloor[i];
         waveFloor[i] += rise * (rise > 0 ? riseFollow : fallFollow);
         // Amplify small attacks, leaving headroom for the next strong beat.
-        const attack = Math.max(0, rise - .012);
-        const weight = i === 0 ? 1 : i < 4 ? .74 : i < 8 ? .48 : .26;
-        hit = Math.max(hit, weight * attack / (attack + .12));
+        const attack = Math.max(0, rise - .006);
+        const weight = i === 0 ? 1 : i < 4 ? .82 : i < 8 ? .55 : .28;
+        hit = Math.max(hit, weight * attack / (attack + .068));
         energy += level * level;
         if (i >= 8) treble = Math.max(treble, level);
       }
-      const body = Math.min(1, Math.sqrt(energy / waveTargets.length) * 1.6);
-      waveBody += (Math.sqrt(body) - waveBody) * (1 - Math.exp(-dt / .055));
-      waveDetail += (treble - waveDetail) * (1 - Math.exp(-dt / .07));
-      const pulse = Math.min(1, hit * 1.25);
-      wavePulse += (pulse - wavePulse) * (1 - Math.exp(-dt / (pulse > wavePulse ? .015 : .085)));
-      wavePhase += dt * (2.4 * waveBody + 4.5 * wavePulse);
+      const rms = Math.sqrt(energy / waveTargets.length);
+      const body = Math.sqrt(1 - Math.exp(-3.2 * rms));
+      waveBody += (body - waveBody) * (1 - Math.exp(-dt / (body > waveBody ? .045 : .18)));
+      waveDetail += (treble - waveDetail) * (1 - Math.exp(-dt / .09));
+      const pulse = Math.min(1, hit * 1.18);
+      wavePulse += (pulse - wavePulse) * (1 - Math.exp(-dt / (pulse > wavePulse ? .023 : .115)));
+      waveSwell += (wavePulse - waveSwell) * (1 - Math.exp(-dt / .09));
+      wavePhase += dt * (3 * waveBody + 1.6 * wavePulse + 2.2 * waveSwell);
       drawWaveLines();
     }
 
