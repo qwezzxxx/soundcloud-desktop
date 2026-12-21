@@ -5902,7 +5902,7 @@
 
 
 
-            <div class="flex items-center gap-2 text-xs text-neutral-400">
+            <div class="flex flex-wrap items-center gap-2 text-xs text-neutral-400">
 
 
 
@@ -5943,6 +5943,7 @@
 
 
               <span id="lib-sync-text" class="text-neutral-500 font-medium">Не авторизован</span>
+              <span id="like-sync-status" role="status" class="hidden font-medium text-orange-400"></span>
 
 
 
@@ -7287,7 +7288,6 @@
 
             <span id="player-artist" class="truncate hover:text-white hover:underline cursor-pointer transition-colors select-none" title="Открыть страницу исполнителя"></span>
             <span id="player-loading" class="hidden items-center gap-1 shrink-0 text-[10px] font-medium text-orange-400/90 animate-pulse select-none">Загрузка потока…</span>
-            <span id="like-sync-status" role="status" class="hidden shrink-0 text-[10px] text-orange-400"></span>
 
 
 
@@ -10066,6 +10066,7 @@
 
     function showLikeSyncStatus(label, detail = '') {
       const status = document.getElementById('like-sync-status');
+      document.getElementById("lib-sync-text").hidden = Boolean(label);
       status.textContent = label;
       status.title = detail;
       status.setAttribute('aria-label', detail || label);
