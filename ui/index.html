@@ -5758,6 +5758,14 @@
         <div id="wave-hero-card">
           <svg class="wave-art" viewBox="0 0 800 200" preserveAspectRatio="none" aria-hidden="true">
             <defs>
+              <filter id="wave-bloom" color-interpolation-filters="sRGB">
+                <feGaussianBlur in="SourceAlpha" stdDeviation="9" result="blur"/>
+                <feComponentTransfer in="blur" result="halo">
+                  <feFuncA type="linear" slope="2.4"/>
+                </feComponentTransfer>
+                <feFlood style="flood-color: color-mix(in srgb, var(--radio-color) 45%, white)"/>
+                <feComposite in2="halo" operator="in"/>
+              </filter>
               <radialGradient id="wave-halo">
                 <stop style="stop-color: var(--radio-ink)" stop-opacity=".18"/>
                 <stop offset="1" style="stop-color: var(--radio-line)" stop-opacity="0"/>
@@ -5771,6 +5779,7 @@
               </linearGradient>
             </defs>
             <ellipse id="wave-glow" cx="400" cy="100" rx="380" ry="94" fill="url(#wave-halo)"/>
+            <use id="wave-bass-glow" href="#wave-lines" filter="url(#wave-bloom)" opacity="0"/>
             <g id="wave-lines" fill="none" stroke="url(#wave-spectrum)"></g>
           </svg>
           <div class="wave-caption">
@@ -19630,6 +19639,7 @@
     let waveDetail = 0;
 
     const waveGlow = document.getElementById('wave-glow');
+    const waveBassGlow = document.getElementById('wave-bass-glow');
     const waveStrandCount = 23;
     for (let i = 0; i < waveStrandCount; i++) {
       const path = document.createElementNS(waveLines.namespaceURI, 'path');
@@ -19642,6 +19652,8 @@
     function drawWaveLines() {
       const baseHeight = 43 + 12 * waveBody + 14 * wavePulse + 8 * waveSwell;
       const height = baseHeight + (97 - baseHeight) * waveKick;
+      // Share the bass envelope so the glow peaks with the movement.
+      waveBassGlow.setAttribute('opacity', (.85 * waveKick).toFixed(2));
       waveGlow.setAttribute('opacity', (.16 + .17 * waveBody + .2 * wavePulse + .12 * waveSwell + .35 * waveKick).toFixed(2));
       const count = waveLines.children.length;
       for (let i = 0; i < count; i++) {
