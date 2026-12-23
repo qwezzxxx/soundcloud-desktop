@@ -5796,7 +5796,7 @@
         </div>
 
         <div class="wave-toolbar">
-          <div id="wave-mood-container" role="group" aria-label="Настроение">
+          <div id="wave-mood-container" role="group" aria-label="Настроение, можно выбрать несколько режимов" title="Можно выбрать несколько режимов">
             <button class="wave-mood-chip" data-mood="all" onclick="setWaveMood(this, 'all')">
               <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 12c3-10 6-10 9 0s6 10 9 0-6-10-9 0-9 10-9 0Z"/></svg>Всё подряд
             </button>
@@ -10200,13 +10200,12 @@
 
     // Global Wave & Player variables (Declared early to prevent TDZ ReferenceError)
     var isWaveActive = false;
-    var waveDesiredActive = false;
-    var needsWaveQueueRefresh = false;
     var waveCurrentMood = 'all';
     var waveActiveMood = null;
     var isWaveStarting = false;
     var lastNonWavePlayRequestId = 0;
-    const waveSelectionVersion = 5;
+    let waveResumeKey;
+    let waveResume;
     var wavePlayedIds = new Set();
     var isWaveLoadingMore = false;
     window.isWaveActive = false;
@@ -15500,13 +15499,13 @@
           shufflePlayedTrackIds: isShuffle ? Array.from(shufflePlayedTrackIds).slice(-200) : [],
           isRepeat: Boolean(isRepeat),
           isWaveActive: Boolean(window.isWaveActive),
-          waveCurrentMood: window.WaveEngine ? WaveEngine.normalizeWaveMood(window.waveCurrentMood) : (window.waveCurrentMood || 'all'),
+          waveCurrentMood,
           waveActiveMood: window.waveActiveMood || null,
-          waveSelectionVersion,
           currentStationUrn: currentStationUrn || null,
           savedAt: Date.now()
         };
 
+        if (isWaveActive && currentStationUrn === 'my_wave') saveWaveResume(sessionData);
         const serialized = JSON.stringify(sessionData);
         function persistSession(key) {
           try {
@@ -15582,8 +15581,28 @@
             return (b.queue?.length || 0) - (a.queue?.length || 0);
           })[0];
         const matchingDesktop = desktopSessions.filter(s => uid != null && s?.userId != null && String(s.userId) === String(uid));
-        const session = newest([...userSessions, ...matchingDesktop]) || newest(desktopSessions.filter(s => s?.userId == null));
-        if (!session) return;
+        const accountSessions = [...userSessions, ...matchingDesktop];
+        const guestSessions = desktopSessions.filter(s => s?.userId == null);
+        let session = newest(accountSessions) || newest(guestSessions);
+        if (!loadWaveResume()) {
+          const waveSessions = uid == null ? guestSessions : accountSessions;
+          const previousWave = newest(waveSessions.filter(s => s?.isWaveActive && s.currentStationUrn === 'my_wave'));
+          if (previousWave) saveWaveResume(previousWave);
+        }
+        const snapshot = loadWaveResume();
+        if (snapshot && session?.isWaveActive && session.currentStationUrn === 'my_wave'
+          && Number(snapshot.savedAt) >= Number(session.savedAt)) {
+          const track = snapshot.queue[snapshot.trackIndex];
+          session = { ...session, ...snapshot, track, trackId: track.id };
+        }
+        const selection = session?.isWaveActive && session.currentStationUrn === 'my_wave'
+          ? session.waveActiveMood || session.waveCurrentMood
+          : snapshot?.waveActiveMood ?? session?.waveCurrentMood;
+        waveCurrentMood = window.waveCurrentMood = WaveEngine.waveSelectionMoods(selection).join('+');
+        if (!session) {
+          updateWaveTheme();
+          return;
+        }
         savedSessionTab = session.activeTab;
 
         // Restore Volume
@@ -15610,7 +15629,6 @@
         // Restore Wave state
         const savedWave = Boolean(session.isWaveActive && session.currentStationUrn === 'my_wave'
           && ((Array.isArray(session.queue) && session.queue.length > 0) || session.track));
-        waveDesiredActive = Boolean(savedWave);
         if (savedWave) {
           window.isWaveActive = true;
           currentStationUrn = "my_wave";
@@ -15620,17 +15638,9 @@
           currentStationUrn = null;
           if (typeof syncWavePlayButton === 'function') syncWavePlayButton(false);
         }
-        if (session.waveCurrentMood !== undefined) {
-          const restoredMood = window.WaveEngine
-            ? WaveEngine.normalizeWaveMood(session.waveCurrentMood)
-            : (typeof session.waveCurrentMood === 'string' ? session.waveCurrentMood : 'all');
-          waveCurrentMood = restoredMood;
-          window.waveCurrentMood = restoredMood;
-        }
-        window.waveActiveMood = session.waveActiveMood && window.WaveEngine
-          ? WaveEngine.normalizeWaveMood(session.waveActiveMood)
-          : (savedWave ? waveCurrentMood : null);
-        waveActiveMood = window.waveActiveMood;
+        waveActiveMood = window.waveActiveMood = savedWave
+          ? WaveEngine.waveSelectionMoods(session.waveActiveMood || waveCurrentMood).join('+')
+          : null;
         if (typeof updateWaveTheme === 'function') {
           try { updateWaveTheme(currentThemeKey); } catch (_) {}
         }
@@ -15638,13 +15648,6 @@
         // Restore Queue
         currentPlaybackSource = savedWave ? 'wave' : (session.playbackSource || 'queue');
         let savedQueue = Array.isArray(session.queue) ? session.queue : [];
-        needsWaveQueueRefresh = Boolean(savedWave && (session.waveSelectionVersion !== waveSelectionVersion || savedQueue.length <= 1));
-        if (savedWave && session.waveSelectionVersion !== waveSelectionVersion) {
-          const savedWaveTrackId = session.track?.id ?? session.trackId;
-          const previousTrack = savedQueue.find(track => savedWaveTrackId != null && String(track?.id) === String(savedWaveTrackId))
-            || session.track || savedQueue[session.trackIndex] || savedQueue[0];
-          savedQueue = previousTrack ? [previousTrack] : [];
-        }
         if (!savedWave && currentPlaybackSource === 'likes' && Array.isArray(allTracks) && allTracks.length > 0) {
           const savedId = session.track?.id ?? session.trackId;
           const likesIdx = savedId != null ? allTracks.findIndex(track => String(track?.id) === String(savedId)) : -1;
@@ -15675,14 +15678,6 @@
             currentQueue.slice(0, currentTrackIndex + 1).forEach(track => {
               if (track?.id != null) wavePlayedIds.add(String(track.id));
             });
-            if (currentQueue.length <= 5 || needsWaveQueueRefresh) {
-              setTimeout(() => {
-                if (isWaveActive && currentStationUrn === 'my_wave' && typeof checkWaveReplenish === 'function') {
-                  needsWaveQueueRefresh = false;
-                  checkWaveReplenish();
-                }
-              }, 800);
-            }
           }
           updateQueueDrawer();
           if (typeof renderWaveTrackList === 'function' && session.isWaveActive) {
@@ -16599,9 +16594,8 @@
             currentPlaybackSource = 'queue';
           }
           if (!fromWave) {
+            if (isWaveActive && currentStationUrn === 'my_wave') saveSessionState(false);
             isWaveActive = false;
-            waveDesiredActive = false;
-            needsWaveQueueRefresh = false;
             currentStationUrn = null;
           }
           if (isShuffle) {
@@ -19679,8 +19673,9 @@
         }
       }
 
+      const selectedMoods = WaveEngine.waveSelectionMoods(waveCurrentMood);
       document.querySelectorAll('.wave-mood-chip').forEach(chip => {
-        chip.setAttribute('aria-pressed', String(chip.dataset.mood === waveCurrentMood));
+        chip.setAttribute('aria-pressed', String(selectedMoods.includes(chip.dataset.mood)));
       });
 
       syncWavePlayButton(isPlaying);
@@ -19691,12 +19686,13 @@
     function syncWavePlayButton(playing) {
       const active = isWaveActive && currentStationUrn === "my_wave";
       const live = active && playing;
+      const saved = !active && Boolean(resumableWave());
       const button = document.getElementById('wave-main-btn');
-      button.title = live ? 'Пауза' : active ? 'Продолжить волну' : 'Запустить волну';
+      button.title = live ? 'Пауза' : (active || saved) ? 'Продолжить волну' : 'Запустить волну';
       button.setAttribute('aria-label', button.title);
       document.getElementById('wave-hero-card').classList.toggle('is-live', Boolean(live));
       document.getElementById('wave-stream-indicator').textContent = isWaveStarting
-        ? 'Подбираем треки…' : live ? 'В эфире' : active ? 'На паузе' : 'Готов к эфиру';
+        ? 'Подбираем треки…' : live ? 'В эфире' : active ? 'На паузе' : saved ? 'Волна сохранена' : 'Готов к эфиру';
     }
 
     function waveRowIconHtml(idx, wt, isCurrent, isThisPlaying, isLight) {
@@ -19764,10 +19760,14 @@
       const wt = waveThemes[currentThemeKey || 'wine'] || waveThemes.wine;
       const isLight = document.documentElement.classList.contains('light');
 
-      if (!isWaveActive || currentStationUrn !== "my_wave" || !currentQueue || currentQueue.length === 0) {
+      const active = isWaveActive && currentStationUrn === 'my_wave';
+      const snapshot = active ? null : resumableWave();
+      const queue = active ? currentQueue : snapshot?.queue;
+      const trackIndex = active ? currentTrackIndex : snapshot?.trackIndex;
+      if (!queue?.length) {
         container.innerHTML = `
           <div class="text-center py-12 text-xs ${isLight ? 'text-slate-400' : 'text-neutral-500'}">
-            Выберите настроение и нажмите ▶, чтобы начать слушать.
+            Выберите один или несколько режимов и нажмите ▶, чтобы начать слушать.
           </div>
         `;
         return;
@@ -19779,7 +19779,9 @@
           const row = e.target.closest('.wave-track-item');
           if (!row) return;
           const idx = parseInt(row.dataset.index, 10);
-          const t = currentQueue?.[idx];
+          const playingWave = isWaveActive && currentStationUrn === 'my_wave';
+          const saved = playingWave ? null : resumableWave();
+          const t = playingWave ? currentQueue[idx] : saved?.queue[idx];
           if (!t) return;
           if (e.target.closest('.wave-track-dislike-btn')) {
             e.stopPropagation();
@@ -19791,7 +19793,9 @@
             toggleLike(t);
             return;
           }
-          if (currentTrackIndex === idx) {
+          if (saved) {
+            resumeSavedWave(saved, idx);
+          } else if (currentTrackIndex === idx) {
             togglePlay();
           } else {
             playTrack(idx);
@@ -19802,17 +19806,17 @@
       container.innerHTML = '';
       const frag = document.createDocumentFragment();
       const maxWindow = 35;
-      const safeCur = Number.isInteger(currentTrackIndex) && currentTrackIndex >= 0 ? currentTrackIndex : 0;
-      const winStart = currentQueue.length > maxWindow
-        ? Math.max(0, Math.min(safeCur - 10, currentQueue.length - maxWindow))
+      const safeCur = trackIndex ?? 0;
+      const winStart = queue.length > maxWindow
+        ? Math.max(0, Math.min(safeCur - 10, queue.length - maxWindow))
         : 0;
-      const winEnd = Math.min(currentQueue.length, winStart + maxWindow);
+      const winEnd = Math.min(queue.length, winStart + maxWindow);
 
       for (let idx = winStart; idx < winEnd; idx++) {
-        const t = currentQueue[idx];
+        const t = queue[idx];
         if (!t) continue;
-        const isCurrent = currentTrackIndex === idx;
-        const isThisPlaying = isCurrent && isPlaying;
+        const isCurrent = trackIndex === idx;
+        const isThisPlaying = active && isCurrent && isPlaying;
         const row = document.createElement('div');
         row.className = `wave-track-item flex items-center justify-between p-2.5 rounded-xl cursor-pointer group transition-all select-none ${
           isCurrent 
@@ -19845,7 +19849,7 @@
             </div>
           </div>
           <div class="flex items-center gap-2 shrink-0">
-            <button class="wave-track-dislike-btn p-1.5 opacity-0 group-hover:opacity-100 ${isLight ? 'text-slate-400 hover:text-rose-500' : 'text-neutral-500 hover:text-rose-400'} transition-all cursor-pointer" title="Не нравится (убрать из волны)" data-id="${escapeMarkup(t.id)}">
+            <button ${active ? '' : 'hidden'} class="wave-track-dislike-btn p-1.5 opacity-0 group-hover:opacity-100 ${isLight ? 'text-slate-400 hover:text-rose-500' : 'text-neutral-500 hover:text-rose-400'} transition-all cursor-pointer" title="Не нравится (убрать из волны)" data-id="${escapeMarkup(t.id)}">
               <svg class="w-4 h-4 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M17 14V2"/>
                 <path d="M9 18.12 10 14H4.17a2 2 0 0 1-1.92-2.56l2.33-8A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.76a2 2 0 0 0-1.79 1.11L12 22a3.13 3.13 0 0 1-3-3.88Z"/>
@@ -19873,33 +19877,81 @@
       }
     }
 
+    function waveResumeStorageKey() {
+      return currentUser?.id == null ? 'sc_wave_resume_guest' : `sc_wave_resume_user_${currentUser.id}`;
+    }
+
+    function loadWaveResume() {
+      const key = waveResumeStorageKey();
+      if (waveResumeKey !== key) {
+        waveResumeKey = key;
+        waveResume = null;
+        try {
+          waveResume = WaveEngine.createWaveResume(JSON.parse(localStorage.getItem(key)), getWaveDislikesState());
+        } catch (_) {}
+      }
+      return waveResume;
+    }
+
+    function saveWaveResume(session) {
+      const snapshot = WaveEngine.createWaveResume(session, getWaveDislikesState());
+      if (!snapshot) return;
+      waveResumeKey = waveResumeStorageKey();
+      waveResume = snapshot;
+      try {
+        localStorage.setItem(waveResumeKey, JSON.stringify(snapshot));
+      } catch (_) {}
+    }
+
+    function resumableWave() {
+      const snapshot = loadWaveResume();
+      return snapshot?.waveActiveMood === waveCurrentMood ? snapshot : null;
+    }
+
+    function resumeSavedWave(snapshot, index = snapshot.trackIndex) {
+      if (isWaveStarting) return;
+      const track = snapshot.queue[index];
+      const time = index === snapshot.trackIndex ? snapshot.currentTime : 0;
+      pendingSessionSeek = time > 0 ? { trackId: String(track.id), time } : null;
+      currentStationUrn = 'my_wave';
+      isWaveActive = window.isWaveActive = true;
+      waveActiveMood = window.waveActiveMood = snapshot.waveActiveMood;
+      void playTrack(index, snapshot.queue, true);
+      if (isShuffle && snapshot.isShuffle) {
+        shufflePlayedTrackIds.clear();
+        snapshot.shufflePlayedTrackIds.forEach(id => shufflePlayedTrackIds.add(String(id)));
+        shufflePlayedTrackIds.add(String(track.id));
+        shuffleUpcomingTracks = [];
+        updateQueueDrawer();
+      }
+      checkWaveReplenish();
+    }
+
     async function setWaveMood(_button, mood) {
-      const normalized = WaveEngine.normalizeWaveMood(mood);
-      waveCurrentMood = normalized;
-      window.waveCurrentMood = normalized;
+      const selection = WaveEngine.toggleWaveMood(waveCurrentMood, mood);
+      if (selection === waveCurrentMood) return;
+      waveCurrentMood = window.waveCurrentMood = selection;
       updateWaveTheme();
-      if (isWaveActive || waveDesiredActive) {
-        await startWave(normalized);
+      if (isWaveStarting || (isPlaying && isWaveActive && currentStationUrn === 'my_wave')) {
+        await startWave(selection);
       }
     }
     window.setWaveMood = setWaveMood;
 
     async function toggleWavePlayback() {
-      const targetMood = WaveEngine.normalizeWaveMood(waveCurrentMood);
-      if (isWaveStarting && waveCurrentMood === targetMood) return;
-      const sectionChanged = Boolean(waveActiveMood && waveActiveMood !== targetMood);
-      const incompatible = ['sad', 'calm', 'energetic'].includes(targetMood)
-        && !WaveEngine.matchesWaveMood(currentQueue?.[currentTrackIndex], targetMood);
-      if (!isWaveActive || currentStationUrn !== "my_wave" || !currentQueue || currentQueue.length === 0 || sectionChanged || incompatible) {
-        await startWave(targetMood);
-      } else {
-        if (needsWaveQueueRefresh) {
-          needsWaveQueueRefresh = false;
-          if (typeof checkWaveReplenish === 'function') checkWaveReplenish();
-        }
+      if (isWaveStarting) return;
+      if (isWaveActive && currentStationUrn === 'my_wave' && currentQueue.length && waveActiveMood === waveCurrentMood) {
         togglePlay();
+        checkWaveReplenish();
         syncWavePlayButton(isPlaying);
         renderWaveTrackList();
+        return;
+      }
+      const snapshot = resumableWave();
+      if (snapshot) {
+        resumeSavedWave(snapshot);
+      } else {
+        await startWave(waveCurrentMood);
       }
     }
     window.toggleWavePlayback = toggleWavePlayback;
@@ -19934,7 +19986,7 @@
       button?.setAttribute('aria-busy', 'true');
       try {
         ensureWaveMemoryLoaded();
-        const mood = WaveEngine.normalizeWaveMood(waveCurrentMood);
+        const mood = waveCurrentMood;
         const previousIds = (currentStationUrn === 'my_wave' && Array.isArray(currentQueue))
           ? currentQueue.map(t => String(t?.id)).filter(Boolean)
           : [];
@@ -20586,13 +20638,13 @@
 
     async function startWave(mood = waveCurrentMood, options = {}) {
       ensureWaveMemoryLoaded();
-      const targetMood = WaveEngine.normalizeWaveMood(mood);
+      const selectedMoods = WaveEngine.waveSelectionMoods(mood);
+      const targetMood = selectedMoods.join('+');
       const request = ++waveStartRequest;
       const nonWaveBaseline = lastNonWavePlayRequestId;
       const isCancelled = () => request !== waveStartRequest || lastNonWavePlayRequestId !== nonWaveBaseline;
       waveCurrentMood = targetMood;
       window.waveCurrentMood = targetMood;
-      waveDesiredActive = true;
       isWaveStarting = true;
       if (typeof updateWaveTheme === 'function') updateWaveTheme(currentThemeKey);
       syncWavePlayButton(true);
@@ -20603,7 +20655,6 @@
         window.isWaveActive = true;
         waveActiveMood = targetMood;
         window.waveActiveMood = targetMood;
-        needsWaveQueueRefresh = false;
         isWaveStarting = false;
       };
 
@@ -20628,6 +20679,28 @@
         }
 
         const seenIds = new Set(excludeIds.map(String));
+        const refreshSongKeys = options.animateRefresh
+          ? WaveEngine.collectSongKeys(currentStationUrn === 'my_wave' ? currentQueue : [])
+          : null;
+        if (selectedMoods.length > 1) {
+          const queue = await WaveEngine.buildMixedWaveQueue(targetMood, 18, {
+            profile, api, cache: waveCandidateCache, seenIds, excludeIds: seenIds,
+            recentPlayedIds, recentServedIds, recentSongKeys, refreshSongKeys, cursor, salt, dislikes
+          });
+          if (isCancelled()) return;
+          if (!queue.length) {
+            notify('Не удалось подобрать треки под выбранные режимы', 'ℹ️');
+            return;
+          }
+          activateWave();
+          rememberWaveServedTracks(queue);
+          void playTrack(0, queue, true);
+          renderWaveTrackList(options.animateRefresh);
+          saveSessionState();
+          checkWaveReplenish();
+          return;
+        }
+
         const prewarmHit = prewarmedMoodQueues.get(targetMood);
         let instantQueue = [];
         let usedPrewarm = false;
@@ -20727,9 +20800,6 @@
           return;
         }
 
-        const refreshSongKeys = options.animateRefresh
-          ? WaveEngine.collectSongKeys(currentStationUrn === 'my_wave' ? currentQueue : [])
-          : null;
         const { ranked, reusedHistory } = await WaveEngine.collectWaveCandidates({
           profile,
           mood: targetMood,
@@ -20789,7 +20859,6 @@
         if (request === waveStartRequest) {
           isWaveStarting = false;
           const hasActiveWave = isWaveActive && currentStationUrn === 'my_wave';
-          waveDesiredActive = Boolean(hasActiveWave);
           if (hasActiveWave && waveActiveMood && waveActiveMood !== targetMood) {
             // A failed switch leaves the previous queue playing.
             waveCurrentMood = window.waveCurrentMood = waveActiveMood;
@@ -20804,7 +20873,7 @@
 
     async function replenishPersonalWave(queue) {
       ensureWaveMemoryLoaded();
-      const mood = WaveEngine.normalizeWaveMood(waveActiveMood || waveCurrentMood || 'all');
+      const mood = waveActiveMood || waveCurrentMood;
       const profile = buildWaveTasteProfile(queue);
       const seenIds = new Set(queue.map(track => String(track?.id)).filter(Boolean));
       const recentPlayedIds = buildWaveRecentSet();
@@ -20821,37 +20890,23 @@
         ? new Set(queue.slice(-4).map(t => String(t?.id)).filter(Boolean))
         : new Set();
 
-      const { ranked } = await WaveEngine.collectWaveCandidates({
-        profile,
-        mood,
-        cursor,
-        salt,
-        api,
-        cache: waveCandidateCache,
-        seenIds,
-        recentPlayedIds,
-        recentServedIds,
-        recentSongKeys,
-        queueTracks: queue.slice(-6),
-        isReplenish: true,
-        maxQueueSeeds: 2,
-        dislikes,
-        timeoutMs: 3600
-      });
-      if (!isWaveActive || currentStationUrn !== 'my_wave' || currentQueue !== queue) return;
-      const next = WaveEngine.blendDiscoveryWithFavorites(ranked, profile, mood, 12, {
-        seenIds,
-        excludeIds,
-        recentPlayedIds,
-        recentServedIds,
-        recentSongKeys,
-        precedingTrack: queue.at(-1),
-        cursor,
-        salt,
-        isReplenish: true,
-        allowCycle: mood === 'favorites' ? remaining <= 1 : undefined,
-        dislikes
-      });
+      const waveOptions = {
+        profile, api, cache: waveCandidateCache, seenIds, excludeIds, recentPlayedIds,
+        recentServedIds, recentSongKeys, queueTracks: queue.slice(-6), cursor, salt,
+        isReplenish: true, maxQueueSeeds: 2, timeoutMs: 3600, dislikes
+      };
+      const next = mood.includes('+')
+        ? await WaveEngine.buildMixedWaveQueue(mood, 12, waveOptions)
+        : await getSingleMoodRefill();
+
+      async function getSingleMoodRefill() {
+        const { ranked } = await WaveEngine.collectWaveCandidates({ ...waveOptions, mood });
+        return WaveEngine.blendDiscoveryWithFavorites(ranked, profile, mood, 12, {
+          ...waveOptions,
+          precedingTrack: queue.at(-1),
+          allowCycle: mood === 'favorites' ? remaining <= 1 : undefined
+        });
+      }
 
       if (!isWaveActive || currentStationUrn !== 'my_wave' || currentQueue !== queue) return;
       waveRefillAfter = Date.now() + (next.length ? 1500 : 10000);
@@ -23884,9 +23939,9 @@
       syncBgPlaybackState();
       const prevWaveKey = typeof waveMemoryUserKey === 'function' ? waveMemoryUserKey() : null;
       currentUser = null;
+      waveCurrentMood = window.waveCurrentMood = 'all';
       currentStationUrn = null;
       isWaveActive = false;
-      waveDesiredActive = false;
       waveActiveMood = null;
       window.isWaveActive = false;
       window.waveActiveMood = null;

@@ -77,3 +77,48 @@ test('calm and energetic stay distinct and general sections retain untagged song
   assert.ok(!wave.matchesWaveMood(party, 'calm'));
   for (const mood of ['new', 'all', 'favorites']) assert.ok(wave.matchesWaveMood(unknown, mood));
 });
+
+test('selected moods alternate with favorites in selection order on start and refill', async () => {
+  const liked = Array.from({ length: 9 }, (_, i) => song(200 + i, 'Hip Hop'));
+  const candidates = ['Techno', 'Ambient', 'Slowcore'].flatMap((genre, moodIndex) =>
+    Array.from({ length: 12 }, (_, i) => song(300 + moodIndex * 12 + i, genre))
+  );
+  const selection = ['energetic', 'favorites', 'calm', 'sad'].reduce(wave.toggleWaveMood, 'all');
+  assert.equal(selection, 'energetic+favorites+calm+sad');
+  assert.equal(wave.toggleWaveMood(selection, 'calm'), 'energetic+favorites+sad');
+  assert.equal(wave.toggleWaveMood(selection, 'all'), 'all');
+
+  const api = { getRelatedTracks: async () => [], searchTracks: async () => candidates };
+  const options = { profile: wave.buildTasteProfile(liked, [], []), api, cache: wave.createWaveCache() };
+  const first = await wave.buildMixedWaveQueue(selection, 6, options);
+  const next = await wave.buildMixedWaveQueue(selection, 6, {
+    ...options,
+    isReplenish: true,
+    seenIds: new Set(first.map(track => String(track.id))),
+    recentSongKeys: wave.collectSongKeys(first)
+  });
+  for (const queue of [first, next]) {
+    assert.deepEqual(queue.map(track => track.genre), ['Techno', 'Hip Hop', 'Ambient', 'Hip Hop', 'Slowcore', 'Hip Hop']);
+  }
+  assert.equal(new Set([...first, ...next].map(track => track.id)).size, 12);
+});
+
+test('previous wave keeps its queue, selected modes, track and position across serialized sessions', () => {
+  const queue = [cheerful, unknown, sad];
+  const snapshot = wave.createWaveResume({
+    isWaveActive: true,
+    currentStationUrn: 'my_wave',
+    waveActiveMood: 'energetic+favorites+sad',
+    queue,
+    track: { ...unknown, waveform_url: 'waveform.json' },
+    trackIndex: 0,
+    currentTime: 46.25
+  });
+  const restored = wave.createWaveResume(JSON.parse(JSON.stringify(snapshot)));
+  assert.deepEqual(restored.queue.map(track => track.id), [1, 2, 3]);
+  assert.equal(restored.trackIndex, 1);
+  assert.equal(restored.queue[1].waveform_url, 'waveform.json');
+  assert.equal(restored.currentTime, 46.25);
+  assert.equal(restored.waveActiveMood, 'energetic+favorites+sad');
+  assert.equal(wave.createWaveResume({ ...snapshot, currentStationUrn: '42' }), null);
+});

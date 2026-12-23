@@ -58,6 +58,102 @@
     return WAVE_MOODS.includes(mood) ? mood : 'all';
   }
 
+  function waveSelectionMoods(selection) {
+    const moods = typeof selection === 'string'
+      ? [...new Set(selection.split('+').filter(mood => mood !== 'all' && WAVE_MOODS.includes(mood)))]
+      : [];
+    return moods.length ? moods : ['all'];
+  }
+
+  function toggleWaveMood(selection, mood) {
+    if (mood === 'all') return 'all';
+    const moods = waveSelectionMoods(selection).filter(item => item !== 'all');
+    const next = moods.includes(mood) ? moods.filter(item => item !== mood) : [...moods, mood];
+    return waveSelectionMoods(next.join('+')).join('+');
+  }
+
+  function interleaveWaveMoods(selection, pools, limit) {
+    const moods = waveSelectionMoods(selection).filter(mood => pools.get(mood)?.length);
+    const alternateFavorites = moods.length > 1 && moods.includes('favorites');
+    const cycle = alternateFavorites
+      ? moods.filter(mood => mood !== 'favorites').flatMap(mood => [mood, 'favorites'])
+      : moods;
+    if (!cycle.length) return [];
+
+    const positions = new Map(moods.map(mood => [mood, 0]));
+    const ids = new Set();
+    const songs = new Set();
+    const queue = [];
+    while (queue.length + cycle.length <= limit) {
+      const round = [];
+      for (const mood of cycle) {
+        const pool = pools.get(mood);
+        let index = positions.get(mood);
+        while (index < pool.length) {
+          const track = pool[index++];
+          const id = String(track.id);
+          if (ids.has(id) || hasMatchingSongKey(track, songs)) continue;
+          ids.add(id);
+          addTrackSongKeys(track, songs);
+          round.push(track);
+          break;
+        }
+        positions.set(mood, index);
+      }
+      if (round.length < cycle.length) return queue.length ? queue : round;
+      queue.push(...round);
+    }
+    return queue;
+  }
+
+  function createWaveResume(session, dislikes) {
+    if (session?.currentStationUrn !== 'my_wave' || !session.isWaveActive) return null;
+    const savedQueue = Array.isArray(session.queue) ? [...session.queue] : [];
+    const trackId = session.track?.id ?? session.trackId ?? savedQueue[session.trackIndex]?.id;
+    let index = trackId == null ? -1 : savedQueue.findIndex(track => String(track?.id) === String(trackId));
+    if (session.track?.id != null) {
+      if (index < 0) index = savedQueue.push(session.track) - 1;
+      else savedQueue[index] = { ...savedQueue[index], ...session.track };
+    }
+    const queue = [];
+    let trackIndex = 0;
+    let currentTime = 0;
+    savedQueue.forEach((track, i) => {
+      if (track?.id == null || isDislikedTrack(track, dislikes)) return;
+      if (i < index) trackIndex++;
+      if (i === index) currentTime = Math.max(0, Number(session.currentTime) || 0);
+      queue.push(track);
+    });
+    if (!queue.length) return null;
+    trackIndex = Math.min(trackIndex, queue.length - 1);
+    return {
+      currentStationUrn: 'my_wave',
+      isWaveActive: true,
+      queue,
+      trackIndex,
+      currentTime,
+      waveActiveMood: waveSelectionMoods(session.waveActiveMood || session.waveCurrentMood).join('+'),
+      isShuffle: Boolean(session.isShuffle),
+      shufflePlayedTrackIds: Array.isArray(session.shufflePlayedTrackIds) ? session.shufflePlayedTrackIds : [],
+      savedAt: session.savedAt
+    };
+  }
+
+  async function buildMixedWaveQueue(selection, limit, options) {
+    const moods = waveSelectionMoods(selection).filter(mood => mood !== 'favorites' || options.profile.likedTracks.length);
+    const pools = await Promise.all(moods.map(async mood => {
+      const { ranked, reusedHistory } = await collectWaveCandidates({ ...options, mood });
+      const tracks = blendDiscoveryWithFavorites(ranked, options.profile, mood, limit, {
+        ...options,
+        recentPlayedIds: reusedHistory ? options.seenIds : options.recentPlayedIds,
+        recentSongKeys: reusedHistory ? options.refreshSongKeys : options.recentSongKeys,
+        allowCycle: false
+      });
+      return [mood, tracks];
+    }));
+    return interleaveWaveMoods(selection, new Map(pools), limit);
+  }
+
   function waveMetadataText(value) {
     return String(value || '')
       .normalize('NFKC')
@@ -2555,6 +2651,11 @@
     planShuffle,
     WAVE_MOODS,
     normalizeWaveMood,
+    waveSelectionMoods,
+    toggleWaveMood,
+    interleaveWaveMoods,
+    createWaveResume,
+    buildMixedWaveQueue,
     waveMetadataText,
     waveArtistKey,
     waveEffectiveArtists,
